@@ -1,6 +1,9 @@
 package com.faro.finanzas.quotes
 
 import com.faro.finanzas.data.BigDecimalSerializer
+import com.faro.finanzas.data.LocalFileCodec
+import com.faro.finanzas.data.LocalFileProtection
+import com.faro.finanzas.data.VaultCrypto
 import com.faro.finanzas.model.Asset
 import java.io.File
 import java.io.FileOutputStream
@@ -67,7 +70,9 @@ private data class CacheSnapshot(
 class QuoteCacheStore(
     private val file: File,
     private val maxQuotes: Int = MAX_QUOTE_ENTRIES,
+    private val protection: LocalFileProtection? = null,
 ) {
+    private val aad = VaultCrypto.fileAad(file.name)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -76,15 +81,42 @@ class QuoteCacheStore(
     private val mutex = Mutex()
 
     @Volatile
-    private var snapshot: CacheSnapshot = loadSnapshot()
+    private var snapshot: CacheSnapshot =
+        if (protection?.isLocked == true) CacheSnapshot() else loadSnapshot()
 
     private val _quotes = MutableStateFlow(snapshot.quotes)
     val quotes: StateFlow<Map<String, CachedQuote>> = _quotes.asStateFlow()
 
+    /** Reloads the cached data after unlocking the app. */
+    suspend fun reloadFromDisk() = mutex.withLock {
+        val next = if (protection?.isLocked == true) CacheSnapshot() else loadSnapshot()
+        if (protection?.isLocked == true) {
+            snapshot = CacheSnapshot()
+            _quotes.value = emptyMap()
+        } else {
+            snapshot = next
+            _quotes.value = next.quotes
+        }
+    }
+
+    /** Drops in-memory cached data while the app is locked. */
+    suspend fun clearMemory() = mutex.withLock {
+        snapshot = CacheSnapshot()
+        _quotes.value = emptyMap()
+    }
+
+    /** Best-effort synchronous drop used when the ViewModel is destroyed. */
+    fun clearMemoryNow() {
+        snapshot = CacheSnapshot()
+        _quotes.value = emptyMap()
+    }
+
     private fun loadSnapshot(): CacheSnapshot {
         if (!file.exists()) return CacheSnapshot()
         return try {
-            val decoded = json.decodeFromString<QuoteCacheFile>(file.readText(Charsets.UTF_8))
+            val raw = file.readBytes()
+            val bytes = LocalFileCodec.decodeForRead(raw, aad, protection) ?: return CacheSnapshot()
+            val decoded = json.decodeFromString<QuoteCacheFile>(bytes.toString(Charsets.UTF_8))
             val cleanQuotes = decoded.quotes.filter { (key, entry) ->
                 entry.price.signum() > 0 &&
                     entry.baseCurrency.length == 3 &&
@@ -119,6 +151,7 @@ class QuoteCacheStore(
     fun getCoinId(query: String): String? = snapshot.coinIds[query.uppercase(Locale.ROOT)]
 
     suspend fun putQuote(quoteKey: String, baseCurrency: String, quote: QuoteResult) = mutex.withLock {
+        if (protection?.isLocked == true) return@withLock
         val entry = CachedQuote(
             quoteKey = quoteKey,
             baseCurrency = baseCurrency.uppercase(Locale.ROOT),
@@ -137,6 +170,7 @@ class QuoteCacheStore(
     }
 
     suspend fun putFxRates(base: String, fetchedAt: Long, rates: Map<String, BigDecimal>) = mutex.withLock {
+        if (protection?.isLocked == true) return@withLock
         val upper = base.uppercase(Locale.ROOT)
         val encoded = rates.mapKeys { (code, _) -> code.uppercase(Locale.ROOT) }
             .mapValues { (_, value) -> value.toPlainString() }
@@ -145,6 +179,7 @@ class QuoteCacheStore(
     }
 
     suspend fun putCoinId(query: String, coinId: String) = mutex.withLock {
+        if (protection?.isLocked == true) return@withLock
         val upper = query.uppercase(Locale.ROOT)
         val ids = (snapshot.coinIds + (upper to coinId))
             .entries
@@ -155,13 +190,26 @@ class QuoteCacheStore(
     }
 
     private suspend fun updateSnapshot(next: CacheSnapshot) {
+        if (protection?.isLocked == true) return
+        persist(next)
+        if (protection?.isLocked == true) return
         snapshot = next
         _quotes.value = next.quotes
-        persist(next)
     }
 
-    private suspend fun persist(next: CacheSnapshot) = withContext(Dispatchers.IO) {
+    /** Re-writes the current cache using the active protection (used on enable/unlock migration). */
+    suspend fun rewriteForCurrentProtection() = mutex.withLock {
+        persist(snapshot)
+    }
+
+    /** Re-writes the current cache as readable JSON (used before disabling protection). */
+    suspend fun rewritePlaintext() = mutex.withLock {
+        persist(snapshot, forcePlain = true)
+    }
+
+    private suspend fun persist(next: CacheSnapshot, forcePlain: Boolean = false) = withContext(Dispatchers.IO) {
         runCatching {
+            if (protection?.isLocked == true && !forcePlain) return@runCatching
             val dir = file.absoluteFile.parentFile
             dir?.mkdirs()
             val content = json.encodeToString(
@@ -171,9 +219,15 @@ class QuoteCacheStore(
                     coinIds = next.coinIds,
                 ),
             )
+            val bytes = LocalFileCodec.encodeForWrite(
+                plainBytes = content.toByteArray(Charsets.UTF_8),
+                aad = aad,
+                protection = protection,
+                forcePlain = forcePlain,
+            )
             val tmp = File(dir, "${file.name}.tmp")
             FileOutputStream(tmp).use { output ->
-                output.write(content.toByteArray(Charsets.UTF_8))
+                output.write(bytes)
                 output.fd.sync()
             }
             if (!tmp.renameTo(file)) {

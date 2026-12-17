@@ -22,9 +22,12 @@ import com.faro.finanzas.backup.BackupPayload
 import com.faro.finanzas.backup.BackupWrongPasswordException
 import com.faro.finanzas.data.AppSettings
 import com.faro.finanzas.data.DriveStatus
+import com.faro.finanzas.data.ProtectionState
 import com.faro.finanzas.data.ThemeMode
+import com.faro.finanzas.data.VaultResult
 import com.faro.finanzas.domain.PortfolioMath
 import com.faro.finanzas.domain.PortfolioOps
+import com.faro.finanzas.drive.DriveAuthException
 import com.faro.finanzas.drive.DriveAuthOutcome
 import com.faro.finanzas.drive.DriveBackupScheduler
 import com.faro.finanzas.drive.DriveSyncManager
@@ -45,6 +48,7 @@ import com.faro.finanzas.util.Formatters
 import java.io.IOException
 import java.time.LocalDate
 import java.util.UUID
+import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,6 +90,11 @@ data class ImportConfirmState(
 data class AppUiState(
     val assets: List<Asset> = emptyList(),
     val settings: AppSettings = AppSettings(),
+    val protection: ProtectionState = ProtectionState.Unprotected,
+    val lockBusy: Boolean = false,
+    val lockError: String? = null,
+    val unlocking: Boolean = false,
+    val biometricAvailable: Boolean = false,
     val driveConnecting: Boolean = false,
     val driveBusyMessage: String? = null,
     val importDialog: ImportDialogState = ImportDialogState(),
@@ -103,6 +112,10 @@ sealed interface UiEvent {
 }
 
 private data class LocalUiState(
+    val lockBusy: Boolean = false,
+    val lockError: String? = null,
+    val unlocking: Boolean = false,
+    val biometricAvailable: Boolean = false,
     val driveConnecting: Boolean = false,
     val driveBusyMessage: String? = null,
     val importDialog: ImportDialogState = ImportDialogState(),
@@ -127,6 +140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val portfolioRepository = container.portfolioRepository
     private val settingsRepository = container.settingsRepository
     private val secureStore = container.secureStore
+    private val dataProtection = container.dataProtection
     private val driveSyncManager = container.driveSyncManager
     private val quoteCache = container.quoteCache
     private val quoteService = container.quoteService
@@ -140,19 +154,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    private val _local = MutableStateFlow(LocalUiState(offline = !hasNetwork()))
+    private val _local = MutableStateFlow(
+        LocalUiState(
+            offline = !hasNetwork(),
+            biometricAvailable = dataProtection.isBiometricAvailable(),
+        ),
+    )
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 12)
     val events = _events.asSharedFlow()
 
     val uiState: StateFlow<AppUiState> = combine(
+        dataProtection.state,
         portfolioRepository.assets,
         settingsRepository.settings,
         quoteCache.quotes,
         _local,
-    ) { assets, settings, cachedQuotes, local ->
+    ) { protection, assets, settings, cachedQuotes, local ->
+        val locked = protection is ProtectionState.Locked
         AppUiState(
-            assets = QuoteCache.mergeAssets(assets, settings.baseCurrency, cachedQuotes),
+            assets = if (locked) {
+                emptyList()
+            } else {
+                QuoteCache.mergeAssets(assets, settings.baseCurrency, cachedQuotes)
+            },
             settings = settings,
+            protection = protection,
+            lockBusy = local.lockBusy,
+            lockError = local.lockError,
+            unlocking = local.unlocking,
+            biometricAvailable = local.biometricAvailable,
             driveConnecting = local.driveConnecting,
             driveBusyMessage = local.driveBusyMessage,
             importDialog = local.importDialog,
@@ -167,12 +197,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = AppUiState(
-            assets = QuoteCache.mergeAssets(
-                portfolioRepository.assets.value,
-                settingsRepository.settings.value.baseCurrency,
-                quoteCache.quotes.value,
-            ),
+            assets = if (dataProtection.state.value is ProtectionState.Locked) {
+                emptyList()
+            } else {
+                QuoteCache.mergeAssets(
+                    portfolioRepository.assets.value,
+                    settingsRepository.settings.value.baseCurrency,
+                    quoteCache.quotes.value,
+                )
+            },
             settings = settingsRepository.settings.value,
+            protection = dataProtection.state.value,
+            biometricAvailable = _local.value.biometricAvailable,
             offline = _local.value.offline,
         ),
     )
@@ -186,6 +222,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var refreshQueued = false
     private var currencyChangeInFlight = false
     private var scheduledRefreshJob: Job? = null
+    private var refreshAllJob: Job? = null
+    private var deferredLockDepth = 0
+    private var externalFlowDepth = 0
+    private var pendingBiometricUnlockCipher: Cipher? = null
+    private var pendingBiometricSetupCipher: Cipher? = null
+    private var clearMemoryJob: Job? = null
+    private var appInForeground = false
+    private var backgroundPending = false
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -203,7 +247,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
-        hydrateAssetsFromCache()
+        if (!dataProtection.isLocked) hydrateAssetsFromCache()
     }
 
     private fun hydrateAssetsFromCache() {
@@ -231,6 +275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleNetworkChange(online: Boolean) {
+        if (dataProtection.isLocked) return
         val wasOffline = _local.value.offline
         if (!online) {
             if (!wasOffline) updateLocal { it.copy(offline = true) }
@@ -270,6 +315,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         scheduledRefreshJob?.cancel()
         runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        if (dataProtection.state.value is ProtectionState.Locked) {
+            portfolioRepository.clearMemoryNow()
+            quoteCache.clearMemoryNow()
+        }
         super.onCleared()
     }
 
@@ -309,8 +358,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val rate = quoteService.exchangeRate(previous, code)
                 if (settingsRepository.settings.value.baseCurrency != previous) return@launch
-                portfolioRepository.transformAll { assets -> PortfolioMath.convertCurrency(assets, rate) }
-                settingsRepository.setBaseCurrency(code)
+                if (dataProtection.isLocked) return@launch
+                val applied = withDeferredLock {
+                    if (dataProtection.isLocked) return@withDeferredLock false
+                    portfolioRepository.transformAll { assets ->
+                        PortfolioMath.convertCurrency(assets, rate)
+                    }
+                    settingsRepository.setBaseCurrency(code)
+                    true
+                }
+                if (!applied) return@launch
                 sendMessage("Moneda principal: ${Currencies.label(code)}. Importes convertidos.")
                 // Online prices are stored in the base currency, so they must be refreshed
                 // after any currency change even when automatic updates are disabled.
@@ -338,6 +395,305 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ------------------------------------------------------ Protección local
+
+    /** Marks that an external system screen (SAF picker, Google consent...) is open. */
+    fun beginExternalFlow() {
+        externalFlowDepth++
+    }
+
+    fun endExternalFlow() {
+        if (externalFlowDepth > 0) externalFlowDepth--
+    }
+
+    /** Locks protected data when Faro goes to the background (except during external flows). */
+    fun onAppBackground() {
+        appInForeground = false
+        if (externalFlowDepth > 0) return
+        if (_local.value.lockBusy || deferredLockDepth > 0) {
+            backgroundPending = true
+            return
+        }
+        lockNow()
+    }
+
+    fun lockNow() {
+        if (_local.value.lockBusy) return
+        backgroundPending = false
+        if (dataProtection.state.value is ProtectionState.Unlocked) lockApp()
+    }
+
+    /** Locks once an in-flight protection operation finishes if Faro went to background meanwhile. */
+    private fun settleBackgroundLock() {
+        if (deferredLockDepth > 0) return
+        if (!backgroundPending || appInForeground || externalFlowDepth > 0) {
+            if (appInForeground) backgroundPending = false
+            return
+        }
+        if (_local.value.lockBusy) return
+        backgroundPending = false
+        if (dataProtection.state.value is ProtectionState.Unlocked) lockApp()
+    }
+
+    /** Runs a short local data operation without auto-lock interrupting it midway. */
+    private suspend fun <T> withDeferredLock(block: suspend () -> T): T {
+        deferredLockDepth++
+        try {
+            return block()
+        } finally {
+            deferredLockDepth--
+            settleBackgroundLock()
+        }
+    }
+
+    private fun lockApp() {
+        if (dataProtection.state.value !is ProtectionState.Unlocked) return
+        dataProtection.lock()
+        scheduledRefreshJob?.cancel()
+        scheduledRefreshJob = null
+        refreshAllJob?.cancel()
+        refreshAllJob = null
+        refreshQueued = false
+        pendingImportBytes = null
+        pendingRestoreBytes = null
+        pendingPlainPayload = null
+        pendingBiometricUnlockCipher = null
+        pendingBiometricSetupCipher = null
+        clearMemoryJob?.cancel()
+        clearMemoryJob = viewModelScope.launch(Dispatchers.IO) {
+            portfolioRepository.clearMemory()
+            quoteCache.clearMemory()
+        }
+        _local.value = LocalUiState(
+            offline = !hasNetwork(),
+            biometricAvailable = dataProtection.isBiometricAvailable(),
+        )
+    }
+
+    fun unlockWithPassword(password: String) {
+        if (_local.value.lockBusy) return
+        if (password.isEmpty()) {
+            updateLocal { it.copy(lockError = "Introduce la contraseña.") }
+            return
+        }
+        updateLocal { it.copy(lockBusy = true, unlocking = true, lockError = null) }
+        viewModelScope.launch {
+            when (val result = dataProtection.unlockWithPassword(password)) {
+                VaultResult.Success -> reloadAfterUnlock()
+                is VaultResult.Failure -> {
+                    updateLocal { it.copy(lockBusy = false, unlocking = false, lockError = result.message) }
+                    settleBackgroundLock()
+                }
+            }
+        }
+    }
+
+    fun beginBiometricUnlock(): Cipher? {
+        if (_local.value.lockBusy) return null
+        val cipher = dataProtection.createBiometricUnlockCipher()
+        if (cipher == null) {
+            updateLocal {
+                it.copy(lockError = "No se pudo iniciar el desbloqueo con huella. Inténtalo de nuevo.")
+            }
+            return null
+        }
+        pendingBiometricUnlockCipher = cipher
+        return cipher
+    }
+
+    fun completeBiometricUnlock() {
+        val cipher = pendingBiometricUnlockCipher ?: return
+        pendingBiometricUnlockCipher = null
+        updateLocal { it.copy(lockBusy = true, unlocking = true, lockError = null) }
+        when (val result = dataProtection.finishBiometricUnlock(cipher)) {
+            VaultResult.Success -> viewModelScope.launch { reloadAfterUnlock() }
+            is VaultResult.Failure -> {
+                updateLocal { it.copy(lockBusy = false, unlocking = false, lockError = result.message) }
+            }
+        }
+    }
+
+    fun cancelBiometricUnlock() {
+        pendingBiometricUnlockCipher = null
+    }
+
+    fun onBiometricUnlockError(message: String? = null) {
+        pendingBiometricUnlockCipher = null
+        updateLocal {
+            it.copy(
+                lockBusy = false,
+                unlocking = false,
+                lockError = message?.takeIf { text -> text.isNotBlank() }
+                    ?: "No se pudo verificar la huella. Inténtalo de nuevo.",
+            )
+        }
+    }
+
+    private suspend fun reloadAfterUnlock() {
+        try {
+            clearMemoryJob?.join()
+            clearMemoryJob = null
+            withContext(Dispatchers.IO) {
+                portfolioRepository.reloadFromDisk()
+                quoteCache.reloadFromDisk()
+            }
+            val migrated = withContext(Dispatchers.IO) {
+                runCatching {
+                    portfolioRepository.rewriteForCurrentProtection()
+                    quoteCache.rewriteForCurrentProtection()
+                }.isSuccess
+            }
+            if (!migrated) Log.e(TAG, "No se pudieron cifrar todos los datos locales al desbloquear")
+            updateLocal {
+                it.copy(
+                    lockBusy = false,
+                    lockError = null,
+                    unlocking = false,
+                    biometricAvailable = dataProtection.isBiometricAvailable(),
+                )
+            }
+            hydrateAssetsFromCache()
+            refreshForegroundState()
+            settleBackgroundLock()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "No se pudieron cargar los datos locales", e)
+            dataProtection.lock()
+            portfolioRepository.clearMemoryNow()
+            quoteCache.clearMemoryNow()
+            updateLocal {
+                it.copy(
+                    lockBusy = false,
+                    unlocking = false,
+                    lockError = "No se pudieron cargar los datos locales.",
+                )
+            }
+            settleBackgroundLock()
+        }
+    }
+
+    fun enablePasswordProtection(password: String) {
+        if (_local.value.lockBusy) return
+        updateLocal { it.copy(lockBusy = true, lockError = null) }
+        viewModelScope.launch {
+            when (val result = dataProtection.enablePasswordProtection(password)) {
+                VaultResult.Success -> finishEnablingProtection()
+                is VaultResult.Failure -> {
+                    updateLocal { it.copy(lockBusy = false) }
+                    sendMessage(result.message)
+                    settleBackgroundLock()
+                }
+            }
+        }
+    }
+
+    fun beginBiometricSetup(): Cipher? {
+        if (_local.value.lockBusy) return null
+        val cipher = dataProtection.beginBiometricEnrollment()
+        if (cipher == null) {
+            sendMessage(dataProtection.biometricUnavailableMessage())
+            return null
+        }
+        pendingBiometricSetupCipher = cipher
+        return cipher
+    }
+
+    fun completeBiometricSetup() {
+        val cipher = pendingBiometricSetupCipher ?: return
+        pendingBiometricSetupCipher = null
+        when (val result = dataProtection.finishBiometricEnrollment(cipher)) {
+            VaultResult.Success -> finishEnablingProtection()
+            is VaultResult.Failure -> sendMessage(result.message)
+        }
+    }
+
+    fun cancelBiometricSetup() {
+        pendingBiometricSetupCipher = null
+        dataProtection.cancelBiometricEnrollment()
+    }
+
+    fun onBiometricSetupError(message: String? = null) {
+        pendingBiometricSetupCipher = null
+        dataProtection.cancelBiometricEnrollment()
+        sendMessage(
+            message?.takeIf { it.isNotBlank() }
+                ?: "No se pudo verificar la huella. La protección sigue desactivada.",
+        )
+    }
+
+    private fun finishEnablingProtection() {
+        viewModelScope.launch {
+            updateLocal { it.copy(lockBusy = true) }
+            val rewritten = withContext(Dispatchers.IO) {
+                runCatching {
+                    portfolioRepository.rewriteForCurrentProtection()
+                    quoteCache.rewriteForCurrentProtection()
+                }.isSuccess
+            }
+            updateLocal { it.copy(lockBusy = false) }
+            sendMessage(
+                if (rewritten) {
+                    "Protección activada: los datos locales están cifrados."
+                } else {
+                    "Protección activada, pero no se pudieron cifrar todos los datos. Vuelve a intentarlo."
+                },
+            )
+            settleBackgroundLock()
+        }
+    }
+
+    fun changeProtectionPassword(password: String) {
+        if (_local.value.lockBusy) return
+        viewModelScope.launch {
+            updateLocal { it.copy(lockBusy = true) }
+            val result = dataProtection.changePassword(password)
+            updateLocal { it.copy(lockBusy = false) }
+            sendMessage(
+                when (result) {
+                    VaultResult.Success -> "Contraseña de protección actualizada."
+                    is VaultResult.Failure -> result.message
+                },
+            )
+            settleBackgroundLock()
+        }
+    }
+
+    fun disableProtection() {
+        if (_local.value.lockBusy) return
+        viewModelScope.launch {
+            updateLocal { it.copy(lockBusy = true) }
+            if (dataProtection.beginProtectionRemoval() !is VaultResult.Success) {
+                updateLocal { it.copy(lockBusy = false) }
+                sendMessage("No se pudo desactivar la protección.")
+                return@launch
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    portfolioRepository.rewritePlaintext()
+                    quoteCache.rewritePlaintext()
+                }
+                when (val result = dataProtection.finishProtectionRemoval()) {
+                    VaultResult.Success -> sendMessage("Protección desactivada. Los datos locales se guardan sin cifrar.")
+                    is VaultResult.Failure -> {
+                        dataProtection.abortProtectionRemoval()
+                        sendMessage(result.message)
+                    }
+                }
+            } catch (e: CancellationException) {
+                dataProtection.abortProtectionRemoval()
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "No se pudo desactivar la protección", e)
+                dataProtection.abortProtectionRemoval()
+                sendMessage("No se pudo desactivar la protección. Inténtalo de nuevo.")
+            } finally {
+                updateLocal { it.copy(lockBusy = false) }
+                settleBackgroundLock()
+            }
+        }
+    }
+
     // -------------------------------------------------------- Online quotes
 
     /**
@@ -346,6 +702,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * starts in the background after a short delay so the cached view is instant.
      */
     fun onAppForeground() {
+        appInForeground = true
+        backgroundPending = false
+        // An external picker/consent that returns to the foreground without delivering a
+        // result must not keep auto-lock disabled forever.
+        externalFlowDepth = 0
+        refreshForegroundState()
+    }
+
+    private fun refreshForegroundState() {
+        val biometricAvailable = dataProtection.isBiometricAvailable()
+        if (_local.value.biometricAvailable != biometricAvailable) {
+            updateLocal { it.copy(biometricAvailable = biometricAvailable) }
+        }
+        if (dataProtection.isLocked) return
         val online = hasNetwork()
         if (_local.value.offline != !online) {
             updateLocal { it.copy(offline = !online) }
@@ -378,6 +748,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     fun refreshAllPrices(showMessage: Boolean = true) {
+        if (dataProtection.isLocked) return
         if (_local.value.quotesRefreshing) {
             refreshQueued = true
             return
@@ -409,7 +780,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 quoteErrors = current.quoteErrors - ids,
             )
         }
-        viewModelScope.launch {
+        refreshAllJob = viewModelScope.launch {
             var success = 0
             var failures = 0
             var networkFailures = 0
@@ -488,11 +859,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 updateLocal { it.copy(offline = offlineNow) }
             } finally {
-                updateLocal {
-                    it.copy(
-                        quotesRefreshing = false,
-                        refreshingAssetIds = it.refreshingAssetIds - ids,
-                    )
+                refreshAllJob = null
+                if (!dataProtection.isLocked) {
+                    updateLocal {
+                        it.copy(
+                            quotesRefreshing = false,
+                            refreshingAssetIds = it.refreshingAssetIds - ids,
+                        )
+                    }
                 }
             }
             if (showMessage) {
@@ -533,6 +907,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshAssetQuote(assetId: String, announce: Boolean) {
+        if (dataProtection.isLocked) return
         val local = _local.value
         if (assetId in local.refreshingAssetIds) return
         val asset = portfolioRepository.assets.value.firstOrNull { it.id == assetId } ?: return
@@ -792,6 +1167,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportToUri(uri: Uri, encrypt: Boolean, password: String?) {
         viewModelScope.launch {
+            if (dataProtection.isLocked) {
+                sendMessage("Desbloquea Faro para exportar la copia.")
+                return@launch
+            }
             try {
                 val settings = settingsRepository.settings.value
                 val assets = portfolioRepository.assets.value
@@ -818,6 +1197,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun prepareImport(uri: Uri) {
         viewModelScope.launch {
+            if (dataProtection.isLocked) return@launch
             val bytes = try {
                 withContext(Dispatchers.IO) { BackupFiles.readBytes(app, uri) }
             } catch (e: CancellationException) {
@@ -826,6 +1206,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sendMessage(e.message ?: "No se pudo leer el archivo.")
                 return@launch
             }
+            if (dataProtection.isLocked) return@launch
             try {
                 val payload = withContext(Dispatchers.Default) { BackupCodec.decode(bytes, null) }
                 pendingPlainPayload = payload
@@ -927,15 +1308,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun applyPayload(payload: BackupPayload) {
-        val cachedAssets = QuoteCache.mergeAssets(
-            payload.assets,
-            payload.baseCurrency,
-            quoteCache.quotes.value,
-        )
-        portfolioRepository.replaceAll(cachedAssets)
-        settingsRepository.setBaseCurrency(payload.baseCurrency)
-        updateLocal { it.copy(quoteErrors = emptyMap()) }
-        onAppForeground()
+        withDeferredLock {
+            if (dataProtection.isLocked) throw IllegalStateException("La app está bloqueada.")
+            val cachedAssets = QuoteCache.mergeAssets(
+                payload.assets,
+                payload.baseCurrency,
+                quoteCache.quotes.value,
+            )
+            portfolioRepository.replaceAll(cachedAssets)
+            settingsRepository.setBaseCurrency(payload.baseCurrency)
+            updateLocal { it.copy(quoteErrors = emptyMap()) }
+        }
+        refreshForegroundState()
     }
 
     private fun importSuccessMessage(payload: BackupPayload): String {
@@ -978,6 +1362,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startDriveAuthorization(action: PendingAuthAction) {
         pendingAuthAction = action
+        beginExternalFlow()
         updateLocal { current ->
             when (action) {
                 PendingAuthAction.CONNECT -> current.copy(driveConnecting = true)
@@ -996,15 +1381,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     is DriveAuthOutcome.Token -> {
                         pendingAuthAction = null
+                        endExternalFlow()
                         handleDriveToken(action, outcome.accessToken)
                     }
                 }
             } catch (e: CancellationException) {
                 pendingAuthAction = null
+                endExternalFlow()
                 updateLocal { it.copy(driveConnecting = false, driveBusyMessage = null) }
                 throw e
             } catch (e: Exception) {
                 pendingAuthAction = null
+                endExternalFlow()
                 updateLocal { it.copy(driveConnecting = false, driveBusyMessage = null) }
                 sendMessage(friendlyDriveError(e))
             }
@@ -1012,6 +1400,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onDriveConsentResult(resultCode: Int, data: Intent?) {
+        endExternalFlow()
         val action = pendingAuthAction
         pendingAuthAction = null
         if (action == null) {
@@ -1103,10 +1492,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val message = if (e is IOException) {
-                "No se pudo guardar la copia. Comprueba tu conexión."
-            } else {
-                "No se pudo guardar la copia en Drive."
+            val message = when {
+                e is IOException -> "No se pudo guardar la copia. Comprueba tu conexión."
+                e is DriveAuthException && !e.message.isNullOrBlank() -> e.message!!
+                else -> "No se pudo guardar la copia en Drive."
             }
             settingsRepository.recordDriveBackupIssue(DriveStatus.ERROR, message)
             sendMessage(message)
@@ -1123,8 +1512,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sendMessage("No hay ninguna copia en Google Drive.")
                 return
             }
+            if (dataProtection.isLocked) return
             try {
                 val payload = withContext(Dispatchers.Default) { BackupCodec.decode(downloaded.bytes, null) }
+                if (dataProtection.isLocked) return
                 pendingPlainPayload = payload
                 updateLocal {
                     it.copy(

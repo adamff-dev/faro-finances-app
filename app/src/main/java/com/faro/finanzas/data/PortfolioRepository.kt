@@ -19,10 +19,19 @@ import kotlinx.serialization.json.Json
 @Serializable
 private data class PortfolioFile(val assets: List<Asset> = emptyList())
 
-/** Stores the portfolio as an atomic local JSON file. Nothing leaves the device from here. */
-class PortfolioRepository(context: Context) {
-    private val appContext = context.applicationContext
-    private val file = File(appContext.filesDir, "portfolio.json")
+/**
+ * Stores the portfolio as an atomic local file. Nothing leaves the device from here.
+ * When data protection is active, the file is encrypted with the active data key.
+ */
+class PortfolioRepository internal constructor(
+    private val filesDir: File,
+    private val protection: LocalFileProtection? = null,
+) {
+    constructor(context: Context, protection: LocalFileProtection? = null) :
+        this(context.applicationContext.filesDir, protection)
+
+    private val file = File(filesDir, FILE_NAME)
+    private val aad = VaultCrypto.fileAad(FILE_NAME)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -31,24 +40,46 @@ class PortfolioRepository(context: Context) {
     }
     private val mutex = Mutex()
 
-    private val _assets = MutableStateFlow(load())
+    private val _assets = MutableStateFlow(
+        if (protection?.isLocked == true) emptyList() else load(),
+    )
     val assets: StateFlow<List<Asset>> = _assets.asStateFlow()
+
+    /** Reloads the stored portfolio after unlocking the app. */
+    suspend fun reloadFromDisk() = mutex.withLock {
+        val next = if (protection?.isLocked == true) emptyList() else load()
+        _assets.value = if (protection?.isLocked == true) emptyList() else next
+    }
+
+    /** Drops in-memory data while the app is locked. */
+    suspend fun clearMemory() = mutex.withLock {
+        _assets.value = emptyList()
+    }
+
+    /** Best-effort synchronous drop used when the ViewModel is destroyed. */
+    fun clearMemoryNow() {
+        _assets.value = emptyList()
+    }
 
     private fun load(): List<Asset> {
         if (!file.exists()) return emptyList()
         return try {
-            json.decodeFromString<PortfolioFile>(file.readText(Charsets.UTF_8)).assets
+            val raw = file.readBytes()
+            val bytes = LocalFileCodec.decodeForRead(raw, aad, protection) ?: return emptyList()
+            json.decodeFromString<PortfolioFile>(bytes.toString(Charsets.UTF_8)).assets
         } catch (e: Exception) {
-            Log.e("PortfolioRepository", "No se pudo leer la cartera local", e)
+            Log.e(TAG, "No se pudo leer la cartera local", e)
             runCatching {
-                file.copyTo(File(appContext.filesDir, "portfolio.corrupt.bak"), overwrite = true)
+                file.copyTo(File(filesDir, "portfolio.corrupt.bak"), overwrite = true)
             }
             emptyList()
         }
     }
 
     suspend fun replaceAll(assets: List<Asset>) = mutex.withLock {
+        if (protection?.isLocked == true) return@withLock
         write(assets)
+        if (protection?.isLocked == true) return@withLock
         _assets.value = assets
     }
 
@@ -69,30 +100,55 @@ class PortfolioRepository(context: Context) {
 
     /** Applies [transform] to the latest version of one asset and returns the stored result. */
     suspend fun mutateAsset(assetId: String, transform: (Asset) -> Asset): Asset? = mutex.withLock {
+        if (protection?.isLocked == true) return@withLock null
         val current = _assets.value.firstOrNull { it.id == assetId } ?: return@withLock null
         val updated = transform(current)
         val next = _assets.value.map { if (it.id == assetId) updated else it }
         write(next)
+        if (protection?.isLocked == true) return@withLock null
         _assets.value = next
         updated
     }
 
     private suspend fun mutate(transform: (List<Asset>) -> List<Asset>) = mutex.withLock {
+        if (protection?.isLocked == true) return@withLock
         val next = transform(_assets.value)
         write(next)
+        if (protection?.isLocked == true) return@withLock
         _assets.value = next
     }
 
-    private suspend fun write(assets: List<Asset>) = withContext(Dispatchers.IO) {
+    /** Re-writes the current portfolio using the active protection (used on enable/unlock migration). */
+    suspend fun rewriteForCurrentProtection() = mutex.withLock {
+        write(_assets.value)
+    }
+
+    /** Re-writes the current portfolio as readable JSON (used before disabling protection). */
+    suspend fun rewritePlaintext() = mutex.withLock {
+        write(_assets.value, forcePlain = true)
+    }
+
+    private suspend fun write(assets: List<Asset>, forcePlain: Boolean = false) = withContext(Dispatchers.IO) {
         val content = json.encodeToString(PortfolioFile(assets = assets))
-        val tmp = File(appContext.filesDir, "portfolio.json.tmp")
+        val bytes = LocalFileCodec.encodeForWrite(
+            plainBytes = content.toByteArray(Charsets.UTF_8),
+            aad = aad,
+            protection = protection,
+            forcePlain = forcePlain,
+        )
+        val tmp = File(filesDir, "$FILE_NAME.tmp")
         FileOutputStream(tmp).use { output ->
-            output.write(content.toByteArray(Charsets.UTF_8))
+            output.write(bytes)
             output.fd.sync()
         }
         if (!tmp.renameTo(file)) {
             tmp.copyTo(file, overwrite = true)
             tmp.delete()
         }
+    }
+
+    private companion object {
+        const val TAG = "PortfolioRepository"
+        const val FILE_NAME = "portfolio.json"
     }
 }
