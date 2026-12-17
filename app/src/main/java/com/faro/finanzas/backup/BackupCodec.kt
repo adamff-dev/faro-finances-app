@@ -4,6 +4,7 @@ import com.faro.finanzas.domain.IsinValidator
 import com.faro.finanzas.domain.PortfolioMath
 import com.faro.finanzas.model.Asset
 import com.faro.finanzas.model.AssetCategory
+import com.faro.finanzas.model.AssetIcons
 import com.faro.finanzas.model.Purchase
 import com.faro.finanzas.util.Currencies
 import com.faro.finanzas.util.DecimalInput
@@ -306,6 +307,9 @@ object BackupCodec {
                 isin = isin,
                 priceUpdatedAt = priceUpdatedAt,
                 priceSource = priceSource,
+                iconKey = AssetIcons.sanitize(asset.iconKey),
+                includeInTotals = asset.includeInTotals,
+                sortOrder = asset.sortOrder?.takeIf { it >= 0 },
             )
         }
 

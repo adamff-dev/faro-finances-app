@@ -44,6 +44,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -451,6 +453,7 @@ fun CategoryBadge(
     tintOverride: Color? = null,
     label: String = category.label,
     background: Color? = null,
+    icon: ImageVector = category.icon,
 ) {
     val tint = tintOverride ?: category.tint()
     Surface(
@@ -464,7 +467,7 @@ fun CategoryBadge(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
-                imageVector = category.icon,
+                imageVector = icon,
                 contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(14.dp),
@@ -485,6 +488,7 @@ fun CategoryIconTile(
     modifier: Modifier = Modifier,
     size: Dp = 42.dp,
     iconSize: Dp = 20.dp,
+    icon: ImageVector = category.icon,
 ) {
     val tint = category.tint()
     Surface(
@@ -494,10 +498,70 @@ fun CategoryIconTile(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = category.icon,
+                imageVector = icon,
                 contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(iconSize),
+            )
+        }
+    }
+}
+
+/** Rounded settings row with a title, explanation and a Material switch. */
+@Composable
+fun FaroSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = scheme.surface,
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(end = 12.dp)
+                        .size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = scheme.onSurface,
+                )
+                Spacer(Modifier.size(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = scheme.onPrimary,
+                    checkedTrackColor = scheme.primary,
+                    uncheckedThumbColor = scheme.outline,
+                    uncheckedTrackColor = scheme.surfaceVariant,
+                    uncheckedBorderColor = scheme.outline,
+                ),
             )
         }
     }

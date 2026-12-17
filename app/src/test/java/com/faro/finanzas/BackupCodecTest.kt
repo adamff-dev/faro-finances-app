@@ -278,6 +278,46 @@ class BackupCodecTest {
         assertEquals("", asset.isin)
         assertEquals(0L, asset.priceUpdatedAt)
         assertEquals("", asset.priceSource)
+        assertEquals("", asset.iconKey)
+        assertTrue(asset.includeInTotals)
+        assertEquals(null, asset.sortOrder)
+    }
+
+    @Test
+    fun `backup preserves custom icon inclusion and manual order and sanitizes them`() {
+        val purchase = Purchase(
+            id = "p",
+            quantity = BigDecimal.ONE,
+            unitPrice = BigDecimal.TEN,
+            date = "2025-01-01",
+        )
+        val custom = Asset(
+            id = "custom",
+            name = "Personalizado",
+            category = AssetCategory.ETF,
+            currentPrice = BigDecimal("12"),
+            purchases = listOf(purchase),
+            iconKey = "rocket_launch",
+            includeInTotals = false,
+            sortOrder = 4,
+        )
+        val invalid = Asset(
+            id = "invalid",
+            name = "Inválido",
+            category = AssetCategory.ETF,
+            currentPrice = BigDecimal("12"),
+            purchases = listOf(purchase.copy(id = "p2")),
+            iconKey = "no-existe",
+            sortOrder = -3,
+        )
+
+        val decoded = BackupCodec.decode(BackupCodec.encodePlain(listOf(custom, invalid), "EUR", 1L)).assets
+        assertEquals("rocket_launch", decoded[0].iconKey)
+        assertFalse(decoded[0].includeInTotals)
+        assertEquals(4, decoded[0].sortOrder)
+        assertEquals("", decoded[1].iconKey)
+        assertTrue(decoded[1].includeInTotals)
+        assertEquals(null, decoded[1].sortOrder)
     }
 
     @Test

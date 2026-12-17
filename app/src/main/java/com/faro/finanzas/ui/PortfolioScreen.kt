@@ -17,13 +17,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
@@ -33,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,11 +49,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.faro.finanzas.domain.AssetAllocation
 import com.faro.finanzas.domain.CategoryAllocation
 import com.faro.finanzas.domain.PortfolioMath
 import com.faro.finanzas.domain.PortfolioSummary
@@ -55,6 +63,7 @@ import com.faro.finanzas.model.Asset
 import com.faro.finanzas.model.AssetCategory
 import com.faro.finanzas.quotes.QuoteEligibility
 import com.faro.finanzas.ui.components.CategoryIconTile
+import com.faro.finanzas.ui.components.CircleIconButton
 import com.faro.finanzas.ui.components.FaroCard
 import com.faro.finanzas.ui.components.FaroMark
 import com.faro.finanzas.ui.components.FaroPrimaryButton
@@ -77,16 +86,36 @@ fun PortfolioScreen(
     onRefreshAll: () -> Unit,
     onAddAsset: () -> Unit,
     onOpenAsset: (String) -> Unit,
+    onReorderAssets: (List<String>) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val ext = faroExtendedColors()
+    var filterName by rememberSaveable { mutableStateOf<String?>(null) }
+    var reordering by rememberSaveable { mutableStateOf(false) }
+    val presentCategories = remember(assets) {
+        AssetCategory.entries.filter { category -> assets.any { it.category == category } }
+    }
+    val selectedCategory = filterName
+        ?.let { name -> presentCategories.firstOrNull { it.name == name } }
     // Pending online quotes have no fiat value yet; excluding them prevents a
     // misleading total and a -100% loss while the quote is being fetched.
+    // Assets excluded from totals still appear in the list but never count.
     val summaryAssets = remember(assets) {
-        assets.filterNot { QuoteEligibility.isPendingQuote(it) }
+        assets.filter { it.includeInTotals && !QuoteEligibility.isPendingQuote(it) }
     }
     val summary = remember(summaryAssets) { PortfolioMath.summary(summaryAssets) }
-    val allocation = remember(summaryAssets) { PortfolioMath.allocation(summaryAssets) }
+    val categoryAllocation = remember(summaryAssets) { PortfolioMath.allocation(summaryAssets) }
+    val selectedAssetAllocation = remember(summaryAssets, selectedCategory) {
+        if (selectedCategory == null) {
+            emptyList()
+        } else {
+            PortfolioMath.assetAllocation(summaryAssets.filter { it.category == selectedCategory })
+        }
+    }
+    val hasAllocation = if (selectedCategory == null) {
+        categoryAllocation.isNotEmpty()
+    } else {
+        selectedAssetAllocation.isNotEmpty()
+    }
     val onlineAssets = remember(assets) {
         assets.filter { QuoteEligibility.supportsOnlineQuotes(it.category) }
     }
@@ -102,20 +131,22 @@ fun PortfolioScreen(
     val activeErrorCount = remember(assets, quoteErrors) {
         quoteErrors.keys.count { id -> assets.any { it.id == id } }
     }
-    var filterName by rememberSaveable { mutableStateOf<String?>(null) }
-    val presentCategories = remember(assets) {
-        AssetCategory.entries.filter { category -> assets.any { it.category == category } }
-    }
-    val selectedCategory = filterName
-        ?.let { name -> presentCategories.firstOrNull { it.name == name } }
-    val sorted = remember(assets) {
-        assets.sortedWith(
-            compareByDescending<Asset> { PortfolioMath.currentValue(it) }
-                .thenBy { it.name.lowercase() },
-        )
-    }
+    val sorted = remember(assets) { PortfolioMath.sortForDisplay(assets) }
+    val sortedIds = remember(sorted) { sorted.map { it.id } }
     val filtered = remember(sorted, selectedCategory) {
         if (selectedCategory == null) sorted else sorted.filter { it.category == selectedCategory }
+    }
+    val filteredIds = remember(filtered) { filtered.map { it.id } }
+    val reorderingActive = reordering && assets.size > 1
+
+    fun moveVisibleAsset(assetId: String, offset: Int) {
+        val updatedOrder = PortfolioMath.moveAssetRelativeToVisible(
+            orderedIds = sortedIds,
+            visibleIds = filteredIds,
+            assetId = assetId,
+            offset = offset,
+        )
+        if (updatedOrder != sortedIds) onReorderAssets(updatedOrder)
     }
 
     Box(
@@ -182,10 +213,12 @@ fun PortfolioScreen(
                     EmptyPortfolioCard(onAddAsset = onAddAsset)
                 }
             } else {
-                if (allocation.isNotEmpty()) {
+                if (hasAllocation) {
                     item(key = "allocation") {
                         AllocationCard(
-                            allocation = allocation,
+                            categoryAllocation = categoryAllocation,
+                            assetAllocation = selectedAssetAllocation,
+                            showByAsset = selectedCategory != null,
                             currencyCode = currencyCode,
                             modifier = Modifier.padding(top = 2.dp),
                         )
@@ -213,6 +246,36 @@ fun PortfolioScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
                             )
+                            if (assets.size > 1) {
+                                Spacer(Modifier.width(4.dp))
+                                TextButton(
+                                    onClick = { reordering = !reordering },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (reorderingActive) {
+                                            Icons.Rounded.Check
+                                        } else {
+                                            Icons.Rounded.SwapVert
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (reorderingActive) "Listo" else "Reordenar",
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                        }
+                        if (reorderingActive) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Usa las flechas para cambiar el orden. Se guarda automáticamente.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(
@@ -237,12 +300,17 @@ fun PortfolioScreen(
                     }
                 }
 
-                items(filtered, key = { it.id }) { asset ->
+                itemsIndexed(filtered, key = { _, asset -> asset.id }) { index, asset ->
                     AssetRowCard(
                         asset = asset,
                         currencyCode = currencyCode,
                         refreshing = asset.id in refreshingAssetIds,
                         quoteError = quoteErrors[asset.id],
+                        reordering = reorderingActive,
+                        canMoveUp = index > 0,
+                        canMoveDown = index < filtered.lastIndex,
+                        onMoveUp = { moveVisibleAsset(asset.id, -1) },
+                        onMoveDown = { moveVisibleAsset(asset.id, 1) },
                         onClick = { onOpenAsset(asset.id) },
                     )
                 }
@@ -507,13 +575,46 @@ private fun EmptyPortfolioCard(onAddAsset: () -> Unit) {
     }
 }
 
+private data class AllocationRowUi(
+    val label: String,
+    val value: BigDecimal,
+    val share: BigDecimal,
+    val color: Color,
+    val icon: ImageVector?,
+)
+
 @Composable
 private fun AllocationCard(
-    allocation: List<CategoryAllocation>,
+    categoryAllocation: List<CategoryAllocation>,
+    assetAllocation: List<AssetAllocation>,
+    showByAsset: Boolean,
     currencyCode: String,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val ext = faroExtendedColors()
+    val palette = listOf(ext.etf, ext.crypto, ext.fund, ext.fiat, ext.deposit, ext.other)
+    val rows = if (showByAsset) {
+        assetAllocation.mapIndexed { index, entry ->
+            AllocationRowUi(
+                label = entry.asset.name,
+                value = entry.value,
+                share = entry.share,
+                color = palette[index % palette.size],
+                icon = entry.asset.displayIcon,
+            )
+        }
+    } else {
+        categoryAllocation.map { entry ->
+            AllocationRowUi(
+                label = entry.category.label,
+                value = entry.value,
+                share = entry.share,
+                color = entry.category.tint(),
+                icon = null,
+            )
+        }
+    }
     FaroCard(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -526,7 +627,7 @@ private fun AllocationCard(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "Por clase de activo",
+                text = if (showByAsset) "Por cada activo" else "Por clase de activo",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
@@ -538,32 +639,49 @@ private fun AllocationCard(
                 .height(10.dp)
                 .clip(RoundedCornerShape(6.dp)),
         ) {
-            allocation.forEach { entry ->
+            rows.forEach { entry ->
                 val weight = entry.share.toFloat().coerceAtLeast(0.5f)
                 Box(
                     modifier = Modifier
                         .weight(weight)
                         .fillMaxHeight()
-                        .background(entry.category.tint()),
+                        .background(entry.color),
                 )
             }
         }
         Spacer(Modifier.height(16.dp))
         Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            allocation.forEach { entry ->
+            rows.forEach { entry ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(entry.category.tint()),
-                    )
+                    if (entry.icon != null) {
+                        Surface(
+                            modifier = Modifier.size(28.dp),
+                            shape = CircleShape,
+                            color = entry.color.copy(alpha = 0.14f),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = entry.icon,
+                                    contentDescription = null,
+                                    tint = entry.color,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(entry.color),
+                        )
+                    }
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = entry.category.label,
+                        text = entry.label,
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurface,
                         modifier = Modifier.weight(1f),
@@ -623,6 +741,11 @@ private fun AssetRowCard(
     currencyCode: String,
     refreshing: Boolean,
     quoteError: String?,
+    reordering: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -649,7 +772,7 @@ private fun AssetRowCard(
         ).joinToString(" · ")
     }
     FaroCard(
-        onClick = onClick,
+        onClick = if (reordering) null else onClick,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -657,6 +780,7 @@ private fun AssetRowCard(
                 category = asset.category,
                 size = 44.dp,
                 iconSize = 21.dp,
+                icon = asset.displayIcon,
             )
             Spacer(Modifier.width(13.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -675,9 +799,57 @@ private fun AssetRowCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!asset.includeInTotals) {
+                    Spacer(Modifier.height(5.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = scheme.surfaceVariant,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "No contabilizado",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
             Spacer(Modifier.width(10.dp))
-            if (pendingQuote) {
+            if (reordering) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CircleIconButton(
+                        icon = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = "Subir ${asset.name}",
+                        onClick = onMoveUp,
+                        enabled = canMoveUp,
+                        size = 38.dp,
+                        iconSize = 22.dp,
+                    )
+                    CircleIconButton(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Bajar ${asset.name}",
+                        onClick = onMoveDown,
+                        enabled = canMoveDown,
+                        size = 38.dp,
+                        iconSize = 22.dp,
+                    )
+                }
+            } else if (pendingQuote) {
                 if (refreshing) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp),
@@ -724,6 +896,13 @@ private fun AssetRowCard(
                             maxLines = 1,
                         )
                     }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = Formatters.money(pnl, currencyCode, signed = true),
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tone,
+                        maxLines = 1,
+                    )
                 }
             }
         }

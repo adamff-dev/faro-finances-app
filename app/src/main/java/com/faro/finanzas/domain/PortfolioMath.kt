@@ -14,6 +14,12 @@ data class CategoryAllocation(
     val share: BigDecimal,
 )
 
+data class AssetAllocation(
+    val asset: Asset,
+    val value: BigDecimal,
+    val share: BigDecimal,
+)
+
 data class PortfolioSummary(
     val totalValue: BigDecimal,
     val totalCost: BigDecimal,
@@ -69,8 +75,9 @@ object PortfolioMath {
     }
 
     fun summary(assets: List<Asset>): PortfolioSummary {
-        val totalValue = clean(assets.fold(ZERO) { acc, asset -> acc + currentValue(asset) })
-        val totalCost = clean(assets.fold(ZERO) { acc, asset -> acc + totalCost(asset) })
+        val included = assets.filter { it.includeInTotals }
+        val totalValue = clean(included.fold(ZERO) { acc, asset -> acc + currentValue(asset) })
+        val totalCost = clean(included.fold(ZERO) { acc, asset -> acc + totalCost(asset) })
         val pnl = clean(totalValue - totalCost)
         val pnlPercent = if (totalCost.signum() == 0) {
             null
@@ -82,7 +89,7 @@ object PortfolioMath {
             totalCost = totalCost,
             unrealizedPnl = pnl,
             unrealizedPnlPercent = pnlPercent,
-            assetCount = assets.size,
+            assetCount = included.size,
         )
     }
 
@@ -126,11 +133,12 @@ object PortfolioMath {
     }
 
     fun allocation(assets: List<Asset>): List<CategoryAllocation> {
-        val total = assets.fold(ZERO) { acc, asset -> acc + currentValue(asset) }
+        val included = assets.filter { it.includeInTotals }
+        val total = included.fold(ZERO) { acc, asset -> acc + currentValue(asset) }
         if (total.signum() <= 0) return emptyList()
         return AssetCategory.entries
             .map { category ->
-                category to assets.filter { it.category == category }
+                category to included.filter { it.category == category }
                     .fold(ZERO) { acc, asset -> acc + currentValue(asset) }
             }
             .filter { (_, value) -> value.signum() > 0 }
@@ -142,6 +150,66 @@ object PortfolioMath {
                     share = clean(value.divide(total, PERCENT_SCALE, RoundingMode.HALF_UP) * BigDecimal(100)),
                 )
             }
+    }
+
+    /** Splits the value of a category (or any asset list) between its individual assets. */
+    fun assetAllocation(assets: List<Asset>): List<AssetAllocation> {
+        val included = assets.filter { it.includeInTotals }
+        val total = included.fold(ZERO) { acc, asset -> acc + currentValue(asset) }
+        if (total.signum() <= 0) return emptyList()
+        return included
+            .mapNotNull { asset ->
+                val value = currentValue(asset)
+                if (value.signum() <= 0) {
+                    null
+                } else {
+                    AssetAllocation(
+                        asset = asset,
+                        value = clean(value),
+                        share = clean(
+                            value.divide(total, PERCENT_SCALE, RoundingMode.HALF_UP) * BigDecimal(100),
+                        ),
+                    )
+                }
+            }
+            .sortedWith(
+                compareByDescending<AssetAllocation> { it.value }
+                    .thenBy { it.asset.name.lowercase() },
+            )
+    }
+
+    /**
+     * Manual order when any asset has a [Asset.sortOrder]; assets without it go last and fall back
+     * to value descending. Without manual positions the whole list keeps the value-desc order.
+     */
+    fun sortForDisplay(assets: List<Asset>): List<Asset> =
+        assets.sortedWith(
+            compareBy<Asset> { it.sortOrder ?: Int.MAX_VALUE }
+                .thenByDescending { currentValue(it) }
+                .thenBy { it.name.lowercase() },
+        )
+
+    /**
+     * Swaps [assetId] with the asset one step up/down inside [visibleIds], keeping the positions of
+     * all other assets in [orderedIds]. Returns [orderedIds] unchanged if the move is not possible.
+     */
+    fun moveAssetRelativeToVisible(
+        orderedIds: List<String>,
+        visibleIds: List<String>,
+        assetId: String,
+        offset: Int,
+    ): List<String> {
+        val visibleIndex = visibleIds.indexOf(assetId)
+        val targetIndex = visibleIndex + offset
+        if (visibleIndex < 0 || targetIndex !in visibleIds.indices) return orderedIds
+        val otherId = visibleIds[targetIndex]
+        val from = orderedIds.indexOf(assetId)
+        val to = orderedIds.indexOf(otherId)
+        if (from < 0 || to < 0) return orderedIds
+        return orderedIds.toMutableList().apply {
+            this[from] = otherId
+            this[to] = assetId
+        }
     }
 }
 

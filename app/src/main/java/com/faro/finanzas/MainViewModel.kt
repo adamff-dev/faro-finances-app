@@ -37,6 +37,7 @@ import com.faro.finanzas.drive.friendlyDriveError
 import com.faro.finanzas.model.Asset
 import com.faro.finanzas.model.AssetCategory
 import com.faro.finanzas.model.AssetDraft
+import com.faro.finanzas.model.AssetIcons
 import com.faro.finanzas.model.Purchase
 import com.faro.finanzas.model.PurchaseDraft
 import com.faro.finanzas.quotes.QuoteCache
@@ -980,6 +981,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val first = draft.initialPurchase ?: throw IllegalArgumentException("Falta la compra inicial")
                 val online = QuoteEligibility.supportsOnlineQuotes(draft.category)
                 val quoted = online && draft.currentPrice.signum() > 0 && draft.priceUpdatedAt > 0L
+                val currentAssets = portfolioRepository.assets.value
+                val manualOrderActive = currentAssets.any { it.sortOrder != null }
+                val nextSortOrder = if (manualOrderActive) {
+                    (currentAssets.mapNotNull { it.sortOrder }.maxOrNull() ?: -1) + 1
+                } else {
+                    null
+                }
                 val asset = Asset(
                     id = UUID.randomUUID().toString(),
                     name = draft.name.trim(),
@@ -995,6 +1003,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isin = if (draft.category == AssetCategory.ETF) draft.isin.trim() else "",
                     priceUpdatedAt = if (quoted) draft.priceUpdatedAt else 0L,
                     priceSource = if (quoted) draft.priceSource.trim().take(60) else "",
+                    iconKey = AssetIcons.sanitize(draft.iconKey),
+                    includeInTotals = draft.includeInTotals,
+                    sortOrder = nextSortOrder,
                 )
                 portfolioRepository.upsert(asset)
                 sendMessage("Activo añadido.")
@@ -1071,6 +1082,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isin = nextIsin,
                     priceUpdatedAt = nextUpdatedAt,
                     priceSource = nextSource,
+                    iconKey = AssetIcons.sanitize(draft.iconKey),
+                    includeInTotals = draft.includeInTotals,
                 )
             }
             if (updated != null) {
@@ -1091,6 +1104,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             sendMessage("Activo eliminado.")
+        }
+    }
+
+    fun reorderAssets(orderedIds: List<String>) {
+        if (orderedIds.isEmpty()) return
+        launchDataOperation("No se pudo guardar el orden de los activos.") {
+            val indexById = orderedIds.withIndex().associate { (index, id) -> id to index }
+            portfolioRepository.transformAll { current ->
+                current.map { asset ->
+                    val position = indexById[asset.id]
+                    if (position != null && asset.sortOrder != position) {
+                        asset.copy(sortOrder = position)
+                    } else {
+                        asset
+                    }
+                }
+            }
+        }
+    }
+
+    fun setAssetIncludedInTotals(assetId: String, included: Boolean) {
+        launchDataOperation("No se pudo actualizar el activo.") {
+            val updated = portfolioRepository.mutateAsset(assetId) { asset ->
+                asset.copy(includeInTotals = included)
+            }
+            if (updated != null) {
+                sendMessage(
+                    if (included) {
+                        "Activo contabilizado en el total y la distribución."
+                    } else {
+                        "Activo excluido del total y la distribución."
+                    },
+                )
+            }
         }
     }
 

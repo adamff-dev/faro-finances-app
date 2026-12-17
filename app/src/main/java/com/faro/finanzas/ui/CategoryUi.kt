@@ -1,27 +1,68 @@
 package com.faro.finanzas.ui
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.CurrencyBitcoin
+import androidx.compose.material.icons.rounded.CurrencyExchange
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PieChart
-import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.RealEstateAgent
+import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.faro.finanzas.model.Asset
 import com.faro.finanzas.model.AssetCategory
+import com.faro.finanzas.model.AssetIcons
 import com.faro.finanzas.ui.theme.faroExtendedColors
 
 val AssetCategory.icon: ImageVector
     get() = when (this) {
         AssetCategory.FIAT -> Icons.Rounded.Payments
         AssetCategory.DEPOSIT -> Icons.Rounded.AccountBalance
-        AssetCategory.ETF -> Icons.Rounded.ShowChart
+        AssetCategory.ETF -> Icons.AutoMirrored.Rounded.ShowChart
         AssetCategory.CRYPTO -> Icons.Rounded.CurrencyBitcoin
         AssetCategory.FUND -> Icons.Rounded.PieChart
         AssetCategory.OTHER -> Icons.Rounded.Category
     }
+
+fun assetIconVector(key: String): ImageVector? = when (key) {
+    "account_balance" -> Icons.Rounded.AccountBalance
+    "payments" -> Icons.Rounded.Payments
+    "savings" -> Icons.Rounded.Savings
+    "account_balance_wallet" -> Icons.Rounded.AccountBalanceWallet
+    "credit_card" -> Icons.Rounded.CreditCard
+    "currency_exchange" -> Icons.Rounded.CurrencyExchange
+    "currency_bitcoin" -> Icons.Rounded.CurrencyBitcoin
+    "show_chart" -> Icons.AutoMirrored.Rounded.ShowChart
+    "pie_chart" -> Icons.Rounded.PieChart
+    "trending_up" -> Icons.AutoMirrored.Rounded.TrendingUp
+    "real_estate_agent" -> Icons.Rounded.RealEstateAgent
+    "directions_car" -> Icons.Rounded.DirectionsCar
+    "business" -> Icons.Rounded.Business
+    "school" -> Icons.Rounded.School
+    "diamond" -> Icons.Rounded.Diamond
+    "shield" -> Icons.Rounded.Shield
+    "inventory_2" -> Icons.Rounded.Inventory2
+    "rocket_launch" -> Icons.Rounded.RocketLaunch
+    "category" -> Icons.Rounded.Category
+    else -> null
+}
+
+val Asset.displayIcon: ImageVector
+    get() = assetIconVector(AssetIcons.sanitize(iconKey)) ?: category.icon
 
 @Composable
 fun AssetCategory.tint(): Color {

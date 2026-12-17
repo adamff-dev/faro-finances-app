@@ -186,6 +186,7 @@ fun FaroRoot(viewModel: MainViewModel) {
                             onRefreshAll = { viewModel.refreshAllPrices() },
                             onAddAsset = { navController.navigate("new-asset") },
                             onOpenAsset = { id -> navController.navigate("asset/$id") },
+                            onReorderAssets = viewModel::reorderAssets,
                         )
                     }
 
@@ -253,6 +254,9 @@ fun FaroRoot(viewModel: MainViewModel) {
                             onDeleteAsset = {
                                 viewModel.deleteAsset(assetId)
                                 navController.popBackStack()
+                            },
+                            onSetIncludedInTotals = { included ->
+                                viewModel.setAssetIncludedInTotals(assetId, included)
                             },
                             onAddPurchase = { draft -> viewModel.addPurchase(assetId, draft) },
                             onUpdatePurchase = { purchaseId, draft ->

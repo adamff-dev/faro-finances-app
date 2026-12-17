@@ -145,6 +145,136 @@ class PortfolioMathTest {
     }
 
     @Test
+    fun `summary and allocation ignore assets excluded from totals`() {
+        val counted = asset(price = "100", purchases = listOf(purchase("p1", "3", "50")))
+        val excluded = Asset(
+            id = "excluded",
+            name = "Excluido",
+            symbol = "OUT",
+            category = AssetCategory.CRYPTO,
+            currentPrice = bd("500"),
+            purchases = listOf(purchase("p2", "2", "100")),
+            includeInTotals = false,
+        )
+        val summary = PortfolioMath.summary(listOf(counted, excluded))
+        assertEquals(bd("300"), summary.totalValue)
+        assertEquals(bd("150"), summary.totalCost)
+        assertEquals(bd("150"), summary.unrealizedPnl)
+        assertEquals(1, summary.assetCount)
+
+        val allocation = PortfolioMath.allocation(listOf(counted, excluded))
+        assertEquals(listOf(AssetCategory.ETF), allocation.map { it.category })
+        assertEquals(bd("300"), allocation.single().value)
+        assertEquals(bd("100"), allocation.single().share)
+    }
+
+    @Test
+    fun `asset allocation splits a category by individual assets`() {
+        val first = Asset(
+            id = "a1",
+            name = "MSCI World",
+            symbol = "VWCE",
+            category = AssetCategory.ETF,
+            currentPrice = bd("100"),
+            purchases = listOf(purchase("p1", "3", "50")),
+        )
+        val second = Asset(
+            id = "a2",
+            name = "S&P 500",
+            symbol = "CSPX",
+            category = AssetCategory.ETF,
+            currentPrice = bd("50"),
+            purchases = listOf(purchase("p2", "2", "20")),
+        )
+        val excluded = Asset(
+            id = "a3",
+            name = "Excluido",
+            symbol = "OUT",
+            category = AssetCategory.ETF,
+            currentPrice = bd("100"),
+            purchases = listOf(purchase("p3", "10", "10")),
+            includeInTotals = false,
+        )
+        val otherCategory = Asset(
+            id = "c1",
+            name = "Bitcoin",
+            symbol = "BTC",
+            category = AssetCategory.CRYPTO,
+            currentPrice = bd("500"),
+            purchases = listOf(purchase("p4", "1", "100")),
+        )
+        val allocation = PortfolioMath.assetAllocation(listOf(first, second, excluded, otherCategory))
+        assertEquals(listOf("c1", "a1", "a2"), allocation.map { it.asset.id })
+        assertEquals(bd("500"), allocation[0].value)
+        assertEquals(bd("300"), allocation[1].value)
+        assertEquals(bd("100"), allocation[2].value)
+        val totalShare = allocation.fold(BigDecimal.ZERO) { acc, entry -> acc + entry.share }
+        assertTrue(totalShare in bd("99.999999")..bd("100.000001"))
+    }
+
+    @Test
+    fun `sort for display uses manual order and falls back to value`() {
+        val low = Asset(
+            id = "low",
+            name = "Bajo",
+            symbol = "LOW",
+            category = AssetCategory.CRYPTO,
+            currentPrice = bd("10"),
+            purchases = listOf(purchase("p1", "1", "5")),
+            sortOrder = 1,
+        )
+        val high = Asset(
+            id = "high",
+            name = "Alto",
+            symbol = "HIGH",
+            category = AssetCategory.CRYPTO,
+            currentPrice = bd("100"),
+            purchases = listOf(purchase("p2", "1", "50")),
+        )
+        val manual = Asset(
+            id = "manual",
+            name = "Manual",
+            symbol = "MAN",
+            category = AssetCategory.CRYPTO,
+            currentPrice = bd("1"),
+            purchases = listOf(purchase("p3", "1", "1")),
+            sortOrder = 0,
+        )
+        assertEquals(
+            listOf("manual", "low", "high"),
+            PortfolioMath.sortForDisplay(listOf(high, low, manual)).map { it.id },
+        )
+        assertEquals(
+            listOf("high", "low", "manual"),
+            PortfolioMath.sortForDisplay(
+                listOf(high, low.copy(sortOrder = null), manual.copy(sortOrder = null)),
+            ).map { it.id },
+        )
+    }
+
+    @Test
+    fun `move asset relative to visible order keeps other positions`() {
+        val order = listOf("other1", "fiat1", "other2", "fiat2", "fiat3")
+        val visible = listOf("fiat1", "fiat2", "fiat3")
+        assertEquals(
+            listOf("other1", "fiat2", "other2", "fiat1", "fiat3"),
+            PortfolioMath.moveAssetRelativeToVisible(order, visible, "fiat1", 1),
+        )
+        assertEquals(
+            listOf("other1", "fiat1", "other2", "fiat3", "fiat2"),
+            PortfolioMath.moveAssetRelativeToVisible(order, visible, "fiat3", -1),
+        )
+        assertEquals(
+            order,
+            PortfolioMath.moveAssetRelativeToVisible(order, visible, "fiat1", -1),
+        )
+        assertEquals(
+            order,
+            PortfolioMath.moveAssetRelativeToVisible(order, visible, "fiat3", 1),
+        )
+    }
+
+    @Test
     fun `currency conversion scales monetary values and leaves quantities untouched`() {
         val etf = Asset(
             id = "etf",

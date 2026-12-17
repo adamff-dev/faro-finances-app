@@ -44,8 +44,14 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 ### Cartera
 
 - Valor total, capital invertido, resultado latente y rentabilidad porcentual.
-- Distribución por clase de activo con importes y porcentajes.
+- Distribución por clase de activo con importes y porcentajes. Al filtrar por una clase concreta,
+  la tarjeta muestra la distribución por cada activo de esa clase.
+- Reordenación manual de los activos con flechas, persistente entre aperturas.
+- Icono personalizable por activo (o el icono de su clase por defecto) y opción de excluir
+  activos individualmente del valor total y de la distribución.
 - Filtros por clase: Fiat, Depósitos, ETF / ETC, Cripto, Fondos indexados y Otros.
+- En la lista, cada activo muestra junto al porcentaje de plusvalía o pérdida su importe
+  monetario en la moneda base.
 - Tarjeta de **Cotizaciones online** con la hora de la última actualización, modo automático o
   manual, aviso claro de modo sin conexión con los últimos precios guardados, avisos de activos
   pendientes o con error y botón para actualizar todas.
@@ -71,6 +77,8 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 - Fiat y depósitos se valoran 1:1 en la moneda base; solo se indica el saldo.
 - Otros activos usan un precio actual manual opcional.
 - Cada compra guarda cantidad, precio unitario, comisión, fecha y una nota opcional.
+- Cada activo puede usar un icono personalizado, marcarse como no contabilizado en el total y la
+  distribución, y colocarse en el orden que prefieras dentro de la lista.
 - Se pueden añadir, editar y eliminar compras; eliminar la última compra elimina el activo.
 - **Editar cantidad** sin perder el historial:
   - al aumentarla se añade un lote de ajuste al coste medio actual;
@@ -117,8 +125,9 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 - Exportación e importación mediante el selector de archivos de Android (SAF).
 - Copia **JSON legible** o **cifrada con contraseña** (AES-256-GCM).
 - La importación valida y sanea todos los datos antes de sustituir la cartera actual.
-- Las copias incluyen el ISIN y los metadatos de la última cotización (`priceUpdatedAt` y
-  `priceSource`); son campos opcionales, así que las copias antiguas siguen siendo compatibles.
+- Las copias incluyen el ISIN, los metadatos de la última cotización (`priceUpdatedAt` y
+  `priceSource`), el icono personalizado, la exclusión del total y el orden manual; son campos
+  opcionales, así que las copias antiguas siguen siendo compatibles.
 - Las copias en claro piden confirmación antes de reemplazar los activos.
 - Nombres de archivo con fecha: `faro-copia-YYYYMMDD-HHmm.json` y
   `faro-copia-cifrada-YYYYMMDD-HHmm.json`.
@@ -220,16 +229,16 @@ $ANDROID_HOME/build-tools/36.0.0/aapt2 dump badging \
 
 ### Pruebas unitarias
 
-La lógica de negocio, las cotizaciones, la caché local, la protección de datos y el formato de las
-copias están cubiertos por **68 pruebas en 11 suites**, todas en verde:
+La lógica de negocio, las cotizaciones, la caché local, la protección de datos, los iconos y el
+formato de las copias están cubiertos por **73 pruebas en 11 suites**, todas en verde:
 
 | Suite | Qué cubre |
 |---|---|
-| `PortfolioMathTest` | Valor actual, coste, precio medio, plusvalía, porcentajes, distribución y conversión de moneda. |
+| `PortfolioMathTest` | Valor actual, coste, precio medio, plusvalía, porcentajes, distribución por clase y por activo, exclusión del total, orden manual y conversión de moneda. |
 | `PortfolioOpsTest` | Compras, ajustes de cantidad al alza y a la baja, comisiones y borrado. |
 | `QuoteServiceTest` | Elegibilidad e identidad de cotización, CoinGecko, justETF, Onvista, FX con caché y errores en español (con transporte HTTP falso). |
 | `QuoteCacheTest` | Hidratación de activos desde caché, persistencia y poda de cotizaciones/FX/ids, recuperación de archivos corruptos, fallback sin conexión en formularios y caducidad de tipos de cambio. |
-| `BackupCodecTest` | Ida y vuelta JSON, cifrado, contraseña incorrecta, validación, ISIN y metadatos de cotización. |
+| `BackupCodecTest` | Ida y vuelta JSON, cifrado, contraseña incorrecta, validación, ISIN, metadatos de cotización, icono, exclusión del total y orden manual. |
 | `FormattingTest` | Importes, porcentajes, precios, cantidades y fechas en formato español. |
 | `DecimalInputTest` | Entrada decimal con coma o punto, límites y normalización. |
 | `IsinValidatorTest` | Validación de ISIN y normalización del texto introducido. |
@@ -246,7 +255,7 @@ dominio es pura y testeable; la persistencia y la red quedan aisladas en reposit
 
 | Paquete | Responsabilidad |
 |---|---|
-| `model/` | `Asset`, `Purchase`, `AssetCategory` y serialización de `BigDecimal`. |
+| `model/` | `Asset`, `Purchase`, `AssetCategory`, `AssetIcons` y serialización de `BigDecimal`. |
 | `domain/` | `PortfolioMath`, `PortfolioOps` e `IsinValidator`: cálculos y reglas sin Android. |
 | `data/` | `PortfolioRepository` (JSON local atómico), `SettingsRepository` y `SecureSecretStore`. |
 | `quotes/` | `QuoteEligibility` y `QuoteService`: proveedores gratuitos (justETF, Onvista, CoinGecko, open.er-api.com), análisis de respuestas, FX y errores en español. `QuoteCacheStore` y `QuoteCache`: caché persistente de cotizaciones, FX e identificadores, e hidratación de activos. |
@@ -412,6 +421,11 @@ un POCO F1 con Android 15:
   pasar a segundo plano y desactivación con vuelta a JSON plano.
 - Flujo de conexión con Google Drive: se abre la pantalla de acceso de Google Play Services y,
   al cancelar, Faro muestra «Autorización cancelada.» sin cerrarse.
+
+También se han verificado en el emulador de depuración Pixel 8a (API 36) la distribución por cada
+activo al filtrar por clase, la reordenación manual persistente, el cambio de icono, la exclusión
+individual del total y la distribución, y el importe monetario de la plusvalía o pérdida en las
+cards de la cartera.
 
 Limitaciones conocidas y transparencia:
 

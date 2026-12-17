@@ -61,7 +61,7 @@ regresiones. Está pensado para cualquier agente o desarrollador que toque este 
 ## 3. Comandos habituales
 
 ```bash
-# Pruebas unitarias (JUnit 4, 68 tests en 11 suites)
+# Pruebas unitarias (JUnit 4, 73 tests en 11 suites)
 ./gradlew :app:testDebugUnitTest
 
 # APK de depuración -> app/build/outputs/apk/debug/app-debug.apk
@@ -157,6 +157,23 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
   Se excluyen de total, distribución y rentabilidad (`PortfolioScreen`), se muestran como
   «Sin cotización»/«Pendiente» y no generan −100 %. `priceUpdatedAt = 0` significa precio manual o
   pendiente; si es `> 0`, `priceSource` etiqueta el proveedor.
+- **Exclusión individual (`Asset.includeInTotals`):** por defecto `true`; si es `false` el activo
+  aparece en la lista con la etiqueta «No contabilizado», pero `PortfolioMath.summary` y
+  `PortfolioMath.allocation` lo ignoran (también su coste y plusvalía). Se edita en el formulario
+  y en `AssetDetailScreen` (`MainViewModel.setAssetIncludedInTotals`).
+- **Icono personalizado (`Asset.iconKey`):** clave vacía = icono de la categoría. El catálogo vive
+  en `model/AssetIcons.kt` y el mapeo a `ImageVector` en `ui/CategoryUi.kt` (`assetIconVector`,
+  `Asset.displayIcon`); `AssetIcons.sanitize` descarta claves desconocidas.
+- **Orden manual (`Asset.sortOrder`):** `null` mantiene el orden por valor descendente. Al pulsar
+  «Reordenar» y mover con flechas, `MainViewModel.reorderAssets` asigna posiciones 0..n-1 a todos
+  los activos; los nuevos se añaden al final si ya hay orden manual. El filtro por categoría mueve
+  el activo visible intercambiándolo con el siguiente/anterior de esa categoría sin descolocar al
+  resto (`PortfolioMath.sortForDisplay` y `PortfolioMath.moveAssetRelativeToVisible`, puras y
+  probadas).
+- **Distribución por activo (`PortfolioMath.assetAllocation`):** agrupa/filtra cualquier lista y
+  reparte el 100 % entre sus activos incluidos con valor positivo. En `PortfolioScreen`, con
+  «Todos» se usa `allocation` (por clase); con una categoría seleccionada se usa `assetAllocation`
+  sobre los activos de esa categoría.
 - **Metadatos online:** `priceUpdatedAt` (epoch millis) y `priceSource`. Al pasar a clase no online
   o quedarse sin identificador se limpian a `0`/`""` (también en `BackupCodec`).
 - **Ajuste de cantidad (`PortfolioOps.adjustQuantity`):** al alza añade un lote al coste medio
@@ -246,12 +263,16 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
   (SAF, consentimiento Drive), `lockBusy`/`deferredLockDepth > 0` ni dentro de `withDeferredLock`;
   `backgroundPending` se resuelve con `settleBackgroundLock()`.
 - `PortfolioScreen`: cabecera con fecha larga, hero de total/plusvalía, tarjeta de cotizaciones
-  (solo si hay activos online), distribución, filtros por categoría y lista ordenada por valor.
-- `AssetDetailScreen`: detalle, hero pendiente o valor, compras, editar/eliminar, ajustar cantidad,
-  tarjeta de cotización.
+  (solo si hay activos online), distribución (por clase o, con filtro de categoría, por activo),
+  filtros por categoría, modo «Reordenar» con flechas arriba/abajo y lista ordenada por
+  `sortOrder` (o valor descendente si no hay orden manual). Cada card muestra valor, % de PnL e
+  importe monetario del PnL, además de la etiqueta «No contabilizado» si procede.
+- `AssetDetailScreen`: detalle, hero pendiente o valor, switch «Contabilizar en el total», compras,
+  editar/eliminar, ajustar cantidad, tarjeta de cotización.
 - `AssetFormScreen`: alta/edición; consulta cotización con debounce al escribir ISIN/ticker/nombre;
-  el precio de compra vacío se rellena con la cotización; precio manual solo para Otros. No rompas
-  la validación de ISIN nuevo de ETF ni el ticker obligatorio en cripto nueva.
+  el precio de compra vacío se rellena con la cotización; precio manual solo para Otros; selector
+  de icono personalizado y switch «Contabilizar en el total». No rompas la validación de ISIN nuevo
+  de ETF ni el ticker obligatorio en cripto nueva.
 - `SettingsScreen`: tema, moneda base, precios online (toggle + explicación de caché),
   **Protección de datos** (activar con contraseña o huella, bloquear ahora, cambiar contraseña,
   desactivar con confirmación), copias archivo/Drive, cifrado, sobre Faro.
@@ -270,8 +291,9 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
   `BackupFormatException`; después llama a `validateAndSanitize`.
 - `validateAndSanitize` valida moneda, límites, fechas ISO, duplicados de IDs, nombre, longitudes y
   sanea según categoría: Fiat/Depósitos fuerzan precio 1 y compras unidad 1/comisión 0; `isin` solo
-  se conserva válido en ETF; `priceSource` se vacía si `priceUpdatedAt <= 0`. Cualquier campo nuevo
-  debe seguir este patrón y ser opcional para copias antiguas.
+  se conserva válido en ETF; `priceSource` se vacía si `priceUpdatedAt <= 0`; `iconKey` se valida
+  contra `AssetIcons.sanitize`; `includeInTotals` se conserva; `sortOrder` negativo pasa a `null`.
+  Cualquier campo nuevo debe seguir este patrón y ser opcional para copias antiguas.
 - Archivos exportados con `BackupFiles`: `faro-copia-YYYYMMDD-HHmm.json` y
   `faro-copia-cifrada-YYYYMMDD-HHmm.json` (SAF). Las copias en claro piden confirmación antes de
   sustituir la cartera.
@@ -322,7 +344,7 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
 ## 9. Pruebas
 
 - Framework: JUnit 4 + `kotlinx.coroutines.runBlocking`; sin Robolectric ni tests instrumentados.
-- Estado actual: **68 tests en 11 suites** (ver README para detalle). Si añades pruebas, actualiza el
+- Estado actual: **73 tests en 11 suites** (ver README para detalle). Si añades pruebas, actualiza el
   recuento y la tabla del README.
 - Patrón de tests de cotizaciones: implementa un `QuoteTransport` falso que registre URLs y
   devuelva JSON o lance `IOException`/`QuoteHttpException`; construye `QuoteService(transport)` o

@@ -59,6 +59,12 @@ data class Asset(
     val priceUpdatedAt: Long = 0L,
     /** Online provider label, empty when the price is manual. */
     val priceSource: String = "",
+    /** Optional custom icon key; empty uses the category icon. */
+    val iconKey: String = AssetIcons.DEFAULT_KEY,
+    /** Whether the asset contributes to total value and allocation. */
+    val includeInTotals: Boolean = true,
+    /** Manual position in the asset list; null keeps the default value-desc order. */
+    val sortOrder: Int? = null,
 )
 
 data class AssetDraft(
@@ -74,6 +80,10 @@ data class AssetDraft(
     val priceUpdatedAt: Long = 0L,
     /** Last online quote provider included by the form, empty when manual or pending. */
     val priceSource: String = "",
+    /** Optional custom icon key; empty uses the category icon. */
+    val iconKey: String = AssetIcons.DEFAULT_KEY,
+    /** Whether the asset contributes to total value and allocation. */
+    val includeInTotals: Boolean = true,
 )
 
 data class PurchaseDraft(

@@ -20,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -45,12 +47,15 @@ import com.faro.finanzas.domain.PortfolioMath
 import com.faro.finanzas.model.Asset
 import com.faro.finanzas.model.AssetCategory
 import com.faro.finanzas.model.AssetDraft
+import com.faro.finanzas.model.AssetIconOption
+import com.faro.finanzas.model.AssetIcons
 import com.faro.finanzas.model.PurchaseDraft
 import com.faro.finanzas.quotes.QuoteEligibility
 import com.faro.finanzas.quotes.QuoteResult
 import com.faro.finanzas.ui.components.FaroDateField
 import com.faro.finanzas.ui.components.FaroDatePickerDialog
 import com.faro.finanzas.ui.components.FaroPrimaryButton
+import com.faro.finanzas.ui.components.FaroSwitchRow
 import com.faro.finanzas.ui.components.FaroTextField
 import com.faro.finanzas.ui.components.FaroTopBar
 import com.faro.finanzas.ui.components.InlineNotice
@@ -138,6 +143,8 @@ fun AssetFormScreen(
     var isinText by rememberSaveable(key) { mutableStateOf(existingIsinForForm(existing)) }
     var categoryName by rememberSaveable(key) { mutableStateOf((existing?.category ?: AssetCategory.ETF).name) }
     val category = AssetCategory.entries.firstOrNull { it.name == categoryName } ?: AssetCategory.ETF
+    var iconKey by rememberSaveable(key) { mutableStateOf(existing?.iconKey ?: AssetIcons.DEFAULT_KEY) }
+    var includeInTotals by rememberSaveable(key) { mutableStateOf(existing?.includeInTotals ?: true) }
     var priceText by rememberSaveable(key) {
         mutableStateOf(
             existing?.takeIf { it.category == AssetCategory.OTHER }
@@ -388,6 +395,8 @@ fun AssetFormScreen(
                     isin = normalizedIsin,
                     priceUpdatedAt = if (onlinePriced) onlineQuoteForDraft?.second ?: 0L else 0L,
                     priceSource = if (onlinePriced) onlineQuoteForDraft?.third.orEmpty() else "",
+                    iconKey = AssetIcons.sanitize(iconKey),
+                    includeInTotals = includeInTotals,
                 ),
             )
         }
@@ -579,6 +588,33 @@ fun AssetFormScreen(
                 )
             }
 
+            Spacer(Modifier.height(24.dp))
+            SectionLabel("ICONO")
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Elige un icono para identificar el activo. El primero usa el icono de su clase.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            AssetIconPickerGrid(
+                category = category,
+                selectedKey = AssetIcons.sanitize(iconKey),
+                onSelect = { iconKey = it },
+            )
+            Spacer(Modifier.height(20.dp))
+            FaroSwitchRow(
+                title = "Contabilizar en el total",
+                subtitle = if (includeInTotals) {
+                    "Su valor suma en el total, la rentabilidad y la distribución de la cartera."
+                } else {
+                    "Se muestra en la lista, pero no suma en el total ni en la distribución."
+                },
+                checked = includeInTotals,
+                onCheckedChange = { includeInTotals = it },
+                icon = if (includeInTotals) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+            )
+
             if (isNew) {
                 Spacer(Modifier.height(28.dp))
                 SectionLabel("PRIMERA ${if (unitPriced) "COMPRA" else "APORTACIÓN"}")
@@ -693,6 +729,65 @@ fun AssetFormScreen(
                 initialDateIso = date.toString()
                 showDatePicker = false
             },
+        )
+    }
+}
+
+@Composable
+private fun AssetIconPickerGrid(
+    category: AssetCategory,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val choices = listOf(AssetIconOption(AssetIcons.DEFAULT_KEY, "Por defecto")) + AssetIcons.options
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        choices.chunked(5).forEach { rowOptions ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowOptions.forEach { option ->
+                    val selected = option.key == selectedKey
+                    val icon = assetIconVector(option.key) ?: category.icon
+                    Surface(
+                        onClick = { onSelect(option.key) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) scheme.primaryContainer else scheme.surface,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) scheme.primary else scheme.outlineVariant,
+                        ),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = option.label,
+                                tint = if (selected) scheme.primary else category.tint(),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+                repeat(5 - rowOptions.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+        Text(
+            text = if (selectedKey.isEmpty()) {
+                "Icono por defecto (${shortCategoryLabel(category)})"
+            } else {
+                "Icono: ${AssetIcons.label(selectedKey) ?: "Personalizado"}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
         )
     }
 }

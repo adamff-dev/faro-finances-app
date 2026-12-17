@@ -31,6 +31,8 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -72,6 +74,7 @@ import com.faro.finanzas.ui.components.FaroDatePickerDialog
 import com.faro.finanzas.ui.components.FaroDialog
 import com.faro.finanzas.ui.components.FaroPrimaryButton
 import com.faro.finanzas.ui.components.FaroSecondaryButton
+import com.faro.finanzas.ui.components.FaroSwitchRow
 import com.faro.finanzas.ui.components.FaroTextField
 import com.faro.finanzas.ui.components.FaroTopBar
 import com.faro.finanzas.ui.components.HeroSurface
@@ -92,6 +95,7 @@ fun AssetDetailScreen(
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onDeleteAsset: () -> Unit,
+    onSetIncludedInTotals: (Boolean) -> Unit,
     onAddPurchase: (PurchaseDraft) -> Unit,
     onUpdatePurchase: (String, PurchaseDraft) -> Unit,
     onDeletePurchase: (String) -> Unit,
@@ -170,6 +174,24 @@ fun AssetDetailScreen(
                         pnl = pnl,
                         pnlPercent = pnlPercent,
                         pendingQuote = pendingQuote,
+                    )
+                }
+
+                item(key = "include-in-totals") {
+                    FaroSwitchRow(
+                        title = "Contabilizar en el total",
+                        subtitle = if (asset.includeInTotals) {
+                            "Incluido en el valor total y en la distribución de la cartera."
+                        } else {
+                            "Excluido del valor total y de la distribución de la cartera."
+                        },
+                        checked = asset.includeInTotals,
+                        onCheckedChange = onSetIncludedInTotals,
+                        icon = if (asset.includeInTotals) {
+                            Icons.Rounded.Visibility
+                        } else {
+                            Icons.Rounded.VisibilityOff
+                        },
                     )
                 }
 
@@ -392,6 +414,7 @@ private fun AssetHero(
                 category = asset.category,
                 tintOverride = ext.heroGold,
                 background = ext.heroGold.copy(alpha = 0.16f),
+                icon = asset.displayIcon,
             )
             if (heroSymbol.isNotBlank()) {
                 Spacer(Modifier.width(10.dp))
