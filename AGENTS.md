@@ -13,7 +13,11 @@ regresiones. Está pensado para cualquier agente o desarrollador que toque este 
   minSdk 26, compile/target 36, kotlinx.serialization 1.8.1, OkHttp 4.12.0, WorkManager 2.10.1,
   Play Services Auth 22.0.0.
 - **Almacenamiento local:** todo en el dispositivo (`portfolio.json`, `quote_cache.json`,
-  `SharedPreferences` y Android Keystore). No hay backend ni analítica.
+  `faro_lock.json` cuando la protección está activa, `SharedPreferences` y Android Keystore). No hay
+  backend ni analítica.
+- **Protección local:** contraseña o huella opcional; con la protección activa, la cartera y la
+  caché se cifran con AES-256-GCM y no se leen hasta desbloquear. Las copias de seguridad no
+  cambian.
 - **Idioma:** interfaz, mensajes, documentación, comentarios de producto y respuestas al usuario en
   **español**. El código (nombres de clases, funciones y variables) está en inglés; los textos
   visibles y mensajes de error están en español.
@@ -42,11 +46,22 @@ regresiones. Está pensado para cualquier agente o desarrollador que toque este 
    Compose, serialización, coroutines, OkHttp y WorkManager.
 9. **Textos nuevos en español**, con formato español (coma decimal, punto de miles, fechas español).
    No uses recursos en inglés ni dejes cadenas en inglés visibles para el usuario.
+10. **Compatibilidad de constructores con protección:** `QuoteCacheStore(file)` y
+    `QuoteCacheStore(file, maxQuotes = ...)` deben seguir funcionando; el parámetro `protection` va
+    siempre al final y es opcional. Lo mismo para `PortfolioRepository`.
+11. **No rompas el formato cifrado local:** archivos `FAROENC1` (magic ASCII + IV de 12 bytes +
+    AES-256-GCM con AAD `faro-local:v1:<nombreDeArchivo>`) y metadatos `faro_lock.json` v1. Cualquier
+    cambio debe seguir leyendo lo anterior y migrar sin pérdida.
+12. **La clave de datos (DEK) solo vive en memoria mientras Faro está desbloqueado.** Nunca la
+    escribas en claro ni en logs; al bloquear se limpia de repositorios y caché.
+13. **Nada de lecturas ni escrituras de datos protegidos estando bloqueado.** Respeta `isLocked`,
+    `withDeferredLock` y `externalFlowDepth`; las operaciones que deban sobrevivir a un segundo
+    plano usan los mecanismos existentes, no excepciones ad hoc.
 
 ## 3. Comandos habituales
 
 ```bash
-# Pruebas unitarias (JUnit 4, 56 tests en 9 suites)
+# Pruebas unitarias (JUnit 4, 68 tests en 11 suites)
 ./gradlew :app:testDebugUnitTest
 
 # APK de depuración -> app/build/outputs/apk/debug/app-debug.apk
@@ -79,19 +94,21 @@ app/src/main/java/com/faro/finanzas/
 │   ├── PortfolioMath.kt    Cálculos puros + PortfolioOps (compras y ajuste de cantidad)
 │   └── IsinValidator.kt    Normalización y validación de ISIN
 ├── data/
-│   ├── PortfolioRepository.kt   portfolio.json atómico + StateFlow
+│   ├── PortfolioRepository.kt   portfolio.json atómico + StateFlow (cifrado o plano según protección)
 │   ├── SettingsRepository.kt    SharedPreferences + StateFlow<AppSettings>
 │   ├── SecureSecretStore.kt     Contraseña de Drive cifrada con Android Keystore
+│   ├── DataVaultCrypto.kt       Cripto AES-256-GCM, metadatos faro_lock.json y códec local
+│   ├── DataProtectionManager.kt Bloqueo/desbloqueo, Keystore y ciclo de protección
 │   └── BigDecimalSerializer.kt  Serializador JSON de BigDecimal como texto
 ├── quotes/
 │   ├── QuoteService.kt     Proveedores, FX, transporte inyectable, QuoteEligibility
-│   └── QuoteCache.kt       QuoteCacheStore persistente + QuoteCache.mergeAssets
+│   └── QuoteCache.kt       QuoteCacheStore persistente (protegido opcional) + QuoteCache.mergeAssets
 ├── backup/
 │   ├── BackupCodec.kt      Códec JSON/cifrado y validateAndSanitize
 │   ├── BackupModels.kt     BackupDocument, BackupPayload
 │   └── BackupFiles.kt      Nombres de archivo y lectura/escritura SAF
 ├── drive/                  Auth Google, DriveApi REST, DriveSyncManager, WorkManager y errores
-├── ui/                     Pantallas Compose y navegación (FaroRoot)
+├── ui/                     Pantallas Compose y navegación (FaroRoot); LockScreen y BiometricUi
 └── util/                   Money.kt (Formatters, Currencies), DecimalInput.kt
 
 app/src/test/java/com/faro/finanzas/
@@ -100,6 +117,7 @@ app/src/test/java/com/faro/finanzas/
 ├── QuoteCacheTest.kt           Caché, hidratación, offline y FX persistente
 ├── BackupCodecTest.kt          JSON, cifrado, validación y campos opcionales
 ├── FormattingAndDriveTest.kt   FormattingTest + DriveMultipartTest
+├── DataProtectionTest.kt       VaultCryptoTest + LocalDataProtectionTest
 └── UtilTest.kt                 DecimalInputTest + IsinValidatorTest
 
 docs/                       Capturas, guía de Google Drive y licencias de fuentes
@@ -218,7 +236,15 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
 ## 7. UI y flujo de pantallas
 
 - `ui/FaroRoot.kt`: `NavHost` con rutas `portfolio`, `settings`, `new-asset`, `asset/{assetId}`,
-  `edit-asset/{assetId}`; dock inferior solo en `portfolio`/`settings`; snackbar global.
+  `edit-asset/{assetId}`; dock inferior solo en `portfolio`/`settings`; snackbar global. Si
+  `uiState.unlocking` muestra `UnlockingScreen`; si `ProtectionState.Locked`, muestra `LockScreen`
+  bloqueante **sin componer el NavHost ni diálogos**.
+- `LockScreen.kt`: `LockScreen` (contraseña o huella, error en español) y `UnlockingScreen`.
+  `BiometricUi.kt`: `BiometricPrompt` de plataforma y `showBiometricPrompt` con `CryptoObject`.
+- `MainActivity.onStop` (si `!isChangingConfigurations`) llama a `viewModel.onAppBackground()`;
+  `onResume` llama a `onAppForeground()`. El auto-bloqueo no ocurre con `externalFlowDepth > 0`
+  (SAF, consentimiento Drive), `lockBusy`/`deferredLockDepth > 0` ni dentro de `withDeferredLock`;
+  `backgroundPending` se resuelve con `settleBackgroundLock()`.
 - `PortfolioScreen`: cabecera con fecha larga, hero de total/plusvalía, tarjeta de cotizaciones
   (solo si hay activos online), distribución, filtros por categoría y lista ordenada por valor.
 - `AssetDetailScreen`: detalle, hero pendiente o valor, compras, editar/eliminar, ajustar cantidad,
@@ -226,8 +252,9 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
 - `AssetFormScreen`: alta/edición; consulta cotización con debounce al escribir ISIN/ticker/nombre;
   el precio de compra vacío se rellena con la cotización; precio manual solo para Otros. No rompas
   la validación de ISIN nuevo de ETF ni el ticker obligatorio en cripto nueva.
-- `SettingsScreen`: tema, moneda base, precios online (toggle + explicación de caché), copias
-  archivo/Drive, cifrado, sobre Faro.
+- `SettingsScreen`: tema, moneda base, precios online (toggle + explicación de caché),
+  **Protección de datos** (activar con contraseña o huella, bloquear ahora, cambiar contraseña,
+  desactivar con confirmación), copias archivo/Drive, cifrado, sobre Faro.
 - `QuoteUi.kt`: `QuoteCard` y `QuoteRefreshButton` compartidos; `Formatters.formatQuoteTime`
   produce «Hoy, HH:mm» / «Ayer, HH:mm».
 - Tema en `ui/theme/`; colores extendidos con `faroExtendedColors()`. Respeta `MaterialTheme` y
@@ -257,16 +284,55 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
   este entorno (falta cliente OAuth de Google Cloud y cuenta Google). No la declares verificada sin
   hacer esa prueba real. Los pasos están en `docs/GOOGLE_DRIVE_SETUP.md`.
 
+### Protección local de datos (bloqueo y cifrado)
+
+- **Formato:** `DataVaultCrypto` define `FAROENC1` (magic ASCII de 8 bytes) + IV de 12 bytes +
+  AES-256-GCM con etiqueta de 128 bits y AAD `faro-local:v1:<nombreDeArchivo>` (solo se cifran
+  `portfolio.json` y `quote_cache.json`; las copias `faro-backup` v1 no se tocan).
+- **Clave:** DEK aleatoria AES-256 que se envuelve con contraseña (PBKDF2-HMAC-SHA256 310.000
+  iteraciones, sal 16 bytes) o con la clave AES-256 no exportable del Android Keystore
+  `faro_data_protection_key_v1`, que exige autenticación biométrica (`AUTH_BIOMETRIC_STRONG` en
+  API ≥ 30; validez `-1` en API < 30; `setInvalidatedByBiometricEnrollment(false)`). La biometría
+  usa `BiometricPrompt` de plataforma (API 28+); disponibilidad con `FingerprintManager`.
+- **Metadatos:** `faro_lock.json` v1 (`ProtectionMetadata`: `method`, `kdf`, `iterations`, `salt`,
+  `wrappedKey` Base64) con escritura atómica. Si está corrupto o es incompatible se pasa a
+  `Locked(method = null, error = …)` y la UI muestra el error.
+- **Estados:** `ProtectionState` = `Unprotected`, `Locked(method?, error?)`, `Unlocked(method)`. La
+  DEK solo existe en memoria desbloqueada; `DataProtectionManager` se crea antes que
+  `PortfolioRepository`/`QuoteCacheStore` en `AppContainer`. Si está bloqueado, ambos arrancan
+  vacíos sin leer disco; al desbloquear hacen `reloadFromDisk()` y reescriben cifrado para migrar
+  archivos en claro. Al bloquear se limpia memoria (`clearMemory`), se cancela el refresco de
+  cotizaciones y se resetean estados sensibles (`uiState.assets = emptyList()`).
+- **Alta/baja:** al activar con contraseña se crea la DEK, se cifran ambos archivos y se guarda
+  `faro_lock.json`. Al desactivar, `beginProtectionRemoval()` suspende escrituras, reescribe ambos
+  archivos en claro con `forcePlain`, y `finishProtectionRemoval()` borra metadatos y clave del
+  Keystore; si falla, `abortProtectionRemoval()` reanuda la operación protegida. Cambiar la
+  contraseña reenvuelve la misma DEK.
+- **Bloqueo:** `MainViewModel.onAppBackground()` y el botón «Bloquear ahora» llaman a `lockApp()`;
+  `onAppForeground()` limpia `externalFlowDepth` para no quedar desbloqueado para siempre si un
+  selector no devuelve resultado. `withDeferredLock { … }` protege operaciones largas (cambio de
+  moneda, importación); `onCleared()` limpia la memoria si sigue bloqueado.
+- **Drive:** `DriveSyncManager.runAutoBackup()` devuelve `Skipped` si está bloqueado;
+  `uploadBackup()` toma la instantánea antes de comprobar el bloqueo y lanza
+  `DriveAuthException` (error en español) si se bloquea a mitad.
+- **Limitación conocida:** el desbloqueo con huella no se ha podido verificar de extremo a extremo
+  en el entorno de desarrollo (el emulador no tiene huella configurada); el flujo con contraseña sí
+  está verificado. No declares verificada la huella sin una prueba en dispositivo real.
+
 ## 9. Pruebas
 
 - Framework: JUnit 4 + `kotlinx.coroutines.runBlocking`; sin Robolectric ni tests instrumentados.
-- Estado actual: **56 tests en 9 suites** (ver README para detalle). Si añades pruebas, actualiza el
+- Estado actual: **68 tests en 11 suites** (ver README para detalle). Si añades pruebas, actualiza el
   recuento y la tabla del README.
 - Patrón de tests de cotizaciones: implementa un `QuoteTransport` falso que registre URLs y
   devuelva JSON o lance `IOException`/`QuoteHttpException`; construye `QuoteService(transport)` o
   `QuoteService(transport, cache) { now }`.
 - Patrón de tests de caché: `Files.createTempDirectory` para el archivo, `runBlocking`, comprobar
   persistencia recargando `QuoteCacheStore(file)`, corrupción y poda con `maxQuotes`.
+- Patrón de tests de protección (`DataProtectionTest.kt`): `VaultCryptoTest` prueba derivación,
+  envoltura de la DEK, AES-GCM/AAD, manipulación y metadatos; `LocalDataProtectionTest` usa
+  `LocalFileProtection` falso (clave en memoria + `isLocked`) con archivos temporales para
+  `QuoteCacheStore`/`PortfolioRepository` y `LocalFileCodec` sin Android.
 - Pruebas puras van a `domain/`; no metas lógica de negocio en Composable si se puede extraer a
   objetos/testear. `QuoteCache.mergeAssets` y `QuoteEligibility` son ejemplos a seguir.
 - Al tocar `MainViewModel`, `AssetFormScreen`, `QuoteService` o `QuoteCache`, ejecuta todos los
@@ -310,11 +376,22 @@ Lista mínima de comprobaciones manuales tras cambios en cotizaciones/caché:
    sin tocar datos.
 6. En release, repetir al menos alta de activo, precios, copia en archivo y arranque offline.
 
+Lista mínima tras cambios en protección local:
+
+1. Activar con contraseña en Ajustes: `faro_lock.json` aparece y `portfolio.json`/`quote_cache.json`
+   empiezan por `FAROENC1`; cerrar la app (force-stop) y abrirla muestra la pantalla de bloqueo.
+2. Contraseña incorrecta muestra error en español sin cargar datos; la correcta desbloquea y pinta
+   la cartera.
+3. Ir a inicio (segundo plano) y volver: debe pedir desbloqueo (salvo durante SAF/Drive o cambio de
+   moneda/importación en curso).
+4. «Bloquear ahora» bloquea al instante; «Cambiar contraseña» invalida la anterior.
+5. «Desactivar protección» elimina `faro_lock.json` y deja ambos JSON en claro.
+
 ## 10. Capturas y documentación
 
 - Capturas en `docs/screenshots/` a 1080×2400 (`cartera-claro.png`, `cartera-oscuro.png`,
   `cartera-activos.png`, `cartera-sin-conexion.png`, `detalle-activo.png`, `nuevo-activo.png`,
-  `ajustes.png`). Si cambias UI visible, regenera las afectadas y revisa `README.md`.
+  `ajustes.png`, `bloqueo.png`). Si cambias UI visible, regenera las afectadas y revisa `README.md`.
 - `README.md` es la documentación de usuario/entrega: mantén actualizados funcionalidades, APIs,
   capturas, recuento de tests, instrucciones de compilación, firma, estado de pruebas y
   limitaciones.
@@ -364,11 +441,23 @@ Lista mínima de comprobaciones manuales tras cambios en cotizaciones/caché:
   invalidar la caché existente sin necesidad.
 - **Cambiar el formato de copia:** sube `VERSION` solo con compatibilidad hacia atrás para leer v1;
   actualiza `BackupCodecTest`, README y la sección de saneado; no rompas copias exportadas antes.
+- **Cambiar el cifrado local o la protección:** toca `DataVaultCrypto`/`DataProtectionManager`,
+  mantén compatibilidad con `FAROENC1` y `faro_lock.json` v1 (o sube versión y migra al
+  desbloquear), actualiza `DataProtectionTest`, README y AGENTS; no guardes la DEK fuera de memoria
+  ni toques el formato de copia `faro-backup`.
 
 ## 13. Problemas conocidos y trampas frecuentes
 
 - **Google Drive real sin verificar:** falta cliente OAuth de Google Cloud; el flujo de UI está
   probado hasta cancelar consentimiento. No afirmes que funciona subir/restaurar de verdad.
+- **Huella sin verificar en el entorno:** el emulador de referencia no tiene huella configurada, así
+  que solo se ha probado el flujo con contraseña. No afirmes que la biometría funciona de extremo a
+  extremo sin probarla en un dispositivo real.
+- **Archivos cifrados en debug:** con protección activa, `portfolio.json` y `quote_cache.json`
+  empiezan por `FAROENC1` y no son JSON legible. No los edites a mano: desactiva la protección o
+  usa la app.
+- **Emulador compartido:** otro proceso puede reinstalar el APK en `emulator-5554` y pisar la
+  variante en pruebas (desaparece la UI nueva). Si pasa, usa un AVD/puerto aislado (`-port 5556`).
 - **APIs no oficiales:** justETF y Onvista pueden cambiar respuestas o limitar por IP; Onvista
   devuelve HTTP 200 con `ERROR` cuando limita. CoinGecko limita consultas gratuitas. Los tests usan
   transporte falso para no depender de la red.

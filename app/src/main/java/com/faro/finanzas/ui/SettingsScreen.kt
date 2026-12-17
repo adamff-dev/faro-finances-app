@@ -36,8 +36,11 @@ import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
@@ -68,6 +71,8 @@ import androidx.compose.ui.unit.sp
 import com.faro.finanzas.backup.BackupFiles
 import com.faro.finanzas.data.AppSettings
 import com.faro.finanzas.data.DriveStatus
+import com.faro.finanzas.data.ProtectionMethod
+import com.faro.finanzas.data.ProtectionState
 import com.faro.finanzas.data.ThemeMode
 import com.faro.finanzas.ui.components.ConfirmDialog
 import com.faro.finanzas.ui.components.FaroCard
@@ -80,12 +85,16 @@ import com.faro.finanzas.ui.components.PasswordCreateDialog
 import com.faro.finanzas.ui.theme.faroExtendedColors
 import com.faro.finanzas.util.Currencies
 import com.faro.finanzas.util.Formatters
+import javax.crypto.Cipher
 
 private data class PendingExport(val encrypt: Boolean, val password: String?)
 
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    protection: ProtectionState,
+    lockBusy: Boolean,
+    biometricAvailable: Boolean,
     driveConnecting: Boolean,
     driveBusyMessage: String?,
     onThemeMode: (ThemeMode) -> Unit,
@@ -101,12 +110,25 @@ fun SettingsScreen(
     onDisableEncryption: () -> Unit,
     onChangePassword: (String) -> Unit,
     onDisconnectDrive: () -> Unit,
+    onEnablePasswordProtection: (String) -> Unit,
+    onBeginBiometricSetup: () -> Cipher?,
+    onCompleteBiometricSetup: () -> Unit,
+    onCancelBiometricSetup: () -> Unit,
+    onBiometricSetupError: (String?) -> Unit,
+    onLockNow: () -> Unit,
+    onChangeProtectionPassword: (String) -> Unit,
+    onDisableProtection: () -> Unit,
+    onBeginExternalFlow: () -> Unit,
+    onEndExternalFlow: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
     val createBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
+        onEndExternalFlow()
         val pending = pendingExport
         pendingExport = null
         if (uri != null && pending != null) {
@@ -116,7 +138,26 @@ fun SettingsScreen(
     val openBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        onEndExternalFlow()
         if (uri != null) onImport(uri)
+    }
+    fun launchCreateBackup(encrypted: Boolean, password: String?) {
+        pendingExport = PendingExport(encrypt = encrypted, password = password)
+        onBeginExternalFlow()
+        try {
+            createBackupLauncher.launch(BackupFiles.suggestedFileName(encrypted = encrypted))
+        } catch (e: Exception) {
+            pendingExport = null
+            onEndExternalFlow()
+        }
+    }
+    fun launchOpenBackup() {
+        onBeginExternalFlow()
+        try {
+            openBackupLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
+        } catch (e: Exception) {
+            onEndExternalFlow()
+        }
     }
 
     var showThemeDialog by remember { mutableStateOf(false) }
@@ -126,6 +167,23 @@ fun SettingsScreen(
     var drivePasswordDialog by remember { mutableStateOf<String?>(null) }
     var showDisableEncryptionConfirm by remember { mutableStateOf(false) }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var showProtectionPassword by remember { mutableStateOf(false) }
+    var showChangeProtectionPassword by remember { mutableStateOf(false) }
+    var showDisableProtectionConfirm by remember { mutableStateOf(false) }
+
+    fun launchBiometricSetup() {
+        val host = activity ?: return
+        val cipher = onBeginBiometricSetup() ?: return
+        showBiometricPrompt(
+            activity = host,
+            cipher = cipher,
+            title = "Proteger Faro con huella",
+            subtitle = "Confirma tu huella para cifrar tus datos locales.",
+            onSuccess = onCompleteBiometricSetup,
+            onCancel = onCancelBiometricSetup,
+            onError = onBiometricSetupError,
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -253,6 +311,26 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "protection-title") {
+                SectionTitle(
+                    title = "Protección de datos",
+                    subtitle = "Bloquea Faro con contraseña o huella y cifra tus datos locales.",
+                )
+            }
+
+            item(key = "protection-card") {
+                ProtectionCard(
+                    protection = protection,
+                    lockBusy = lockBusy,
+                    biometricAvailable = biometricAvailable,
+                    onRequestPasswordProtection = { showProtectionPassword = true },
+                    onRequestBiometricProtection = { launchBiometricSetup() },
+                    onLockNow = onLockNow,
+                    onRequestChangePassword = { showChangeProtectionPassword = true },
+                    onRequestDisable = { showDisableProtectionConfirm = true },
+                )
+            }
+
             item(key = "backup-title") {
                 SectionTitle(
                     title = "Copias de seguridad",
@@ -303,11 +381,7 @@ fun SettingsScreen(
                         )
                         FaroSecondaryButton(
                             text = "Importar",
-                            onClick = {
-                                openBackupLauncher.launch(
-                                    arrayOf("application/json", "application/octet-stream", "text/plain"),
-                                )
-                            },
+                            onClick = { launchOpenBackup() },
                             modifier = Modifier.weight(1f),
                             icon = Icons.Rounded.FileDownload,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
@@ -406,8 +480,7 @@ fun SettingsScreen(
                     description = "Archivo JSON legible. Cualquiera que lo abra verá tu cartera.",
                     onClick = {
                         showExportOptions = false
-                        pendingExport = PendingExport(encrypt = false, password = null)
-                        createBackupLauncher.launch(BackupFiles.suggestedFileName(encrypted = false))
+                        launchCreateBackup(encrypted = false, password = null)
                     },
                 )
                 Spacer(Modifier.height(10.dp))
@@ -439,8 +512,7 @@ fun SettingsScreen(
                 "Faro no la guarda en ningún sitio.",
             onConfirm = { password ->
                 showExportPassword = false
-                pendingExport = PendingExport(encrypt = true, password = password)
-                createBackupLauncher.launch(BackupFiles.suggestedFileName(encrypted = true))
+                launchCreateBackup(encrypted = true, password = password)
             },
             onDismiss = { showExportPassword = false },
         )
@@ -494,6 +566,50 @@ fun SettingsScreen(
                 onDisconnectDrive()
             },
             onDismiss = { showDisconnectConfirm = false },
+        )
+    }
+
+    if (showProtectionPassword) {
+        PasswordCreateDialog(
+            title = "Proteger Faro con contraseña",
+            subtitle = "Crea la contraseña que se pedirá al abrir Faro y al volver desde segundo plano.",
+            confirmLabel = "Activar",
+            warning = "Si olvidas esta contraseña, no podrás desbloquear Faro ni recuperar tus datos " +
+                "locales. Faro no la guarda en ningún sitio. Las copias de seguridad no se ven afectadas.",
+            onConfirm = { password ->
+                showProtectionPassword = false
+                onEnablePasswordProtection(password)
+            },
+            onDismiss = { showProtectionPassword = false },
+        )
+    }
+
+    if (showChangeProtectionPassword) {
+        PasswordCreateDialog(
+            title = "Cambiar contraseña de protección",
+            subtitle = "La nueva contraseña se usará para desbloquear Faro en este dispositivo.",
+            confirmLabel = "Guardar",
+            warning = "Si olvidas la nueva contraseña, no podrás recuperar tus datos locales.",
+            onConfirm = { password ->
+                showChangeProtectionPassword = false
+                onChangeProtectionPassword(password)
+            },
+            onDismiss = { showChangeProtectionPassword = false },
+        )
+    }
+
+    if (showDisableProtectionConfirm) {
+        ConfirmDialog(
+            title = "Desactivar protección",
+            message = "Faro dejará de pedir contraseña o huella al abrirse y tus datos locales se " +
+                "guardarán sin cifrar en este dispositivo. Las copias de seguridad no cambian.",
+            confirmLabel = "Desactivar",
+            destructive = true,
+            onConfirm = {
+                showDisableProtectionConfirm = false
+                onDisableProtection()
+            },
+            onDismiss = { showDisableProtectionConfirm = false },
         )
     }
 }
@@ -1067,6 +1183,175 @@ private fun ToggleRow(
                 disabledUncheckedThumbColor = scheme.surface,
             ),
         )
+    }
+}
+
+@Composable
+private fun ProtectionCard(
+    protection: ProtectionState,
+    lockBusy: Boolean,
+    biometricAvailable: Boolean,
+    onRequestPasswordProtection: () -> Unit,
+    onRequestBiometricProtection: () -> Unit,
+    onLockNow: () -> Unit,
+    onRequestChangePassword: () -> Unit,
+    onRequestDisable: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val ext = faroExtendedColors()
+    val unlocked = protection as? ProtectionState.Unlocked
+    val protected = unlocked != null
+
+    FaroCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FeatureIconTile(icon = if (protected) Icons.Rounded.Lock else Icons.Rounded.LockOpen)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Protección local",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = scheme.onSurface,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = when (unlocked?.method) {
+                        ProtectionMethod.PASSWORD -> "Contraseña · datos cifrados AES-256"
+                        ProtectionMethod.BIOMETRIC -> "Huella · datos cifrados AES-256"
+                        null -> "Sin protección"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            if (lockBusy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = scheme.primary,
+                )
+            } else if (protected) {
+                Surface(
+                    shape = CircleShape,
+                    color = ext.positive.copy(alpha = 0.12f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(ext.positive),
+                        )
+                        Text(
+                            text = "Activa",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.positive,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        if (!protected) {
+            Text(
+                text = "Bloquea Faro al abrirlo o al volver desde segundo plano y cifra tu cartera y " +
+                    "los precios guardados en este dispositivo. Las copias de seguridad conservan " +
+                    "su formato.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            FaroPrimaryButton(
+                text = "Activar con contraseña",
+                onClick = onRequestPasswordProtection,
+                modifier = Modifier.fillMaxWidth(),
+                icon = Icons.Rounded.Password,
+                enabled = !lockBusy,
+            )
+            Spacer(Modifier.height(10.dp))
+            FaroSecondaryButton(
+                text = "Activar con huella",
+                onClick = onRequestBiometricProtection,
+                modifier = Modifier.fillMaxWidth(),
+                icon = Icons.Rounded.Fingerprint,
+                enabled = !lockBusy && biometricAvailable,
+            )
+            if (!biometricAvailable) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Configura una huella en los ajustes de Android (Android 9 o superior) " +
+                        "para activar la protección con huella.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Al activarla, Faro guardará portfolio.json y la caché de cotizaciones cifrados " +
+                    "con AES-256. La contraseña no se guarda en ningún servidor y no se puede recuperar.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                text = when (unlocked.method) {
+                    ProtectionMethod.PASSWORD ->
+                        "Se pedirá tu contraseña al abrir Faro y al volver desde segundo plano. " +
+                            "Si la olvidas, no podrás recuperar tus datos locales."
+                    ProtectionMethod.BIOMETRIC ->
+                        "Se pedirá tu huella al abrir Faro y al volver desde segundo plano. La clave " +
+                            "está ligada a este dispositivo; si borras los datos de Faro o cambias de " +
+                            "dispositivo, no se podrá desbloquear."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            FaroPrimaryButton(
+                text = "Bloquear ahora",
+                onClick = onLockNow,
+                modifier = Modifier.fillMaxWidth(),
+                icon = Icons.Rounded.Lock,
+                enabled = !lockBusy,
+            )
+            if (unlocked.method == ProtectionMethod.PASSWORD) {
+                Spacer(Modifier.height(10.dp))
+                FaroSecondaryButton(
+                    text = "Cambiar contraseña",
+                    onClick = onRequestChangePassword,
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.Password,
+                    enabled = !lockBusy,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            TextButton(
+                onClick = onRequestDisable,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !lockBusy,
+            ) {
+                Text(
+                    text = "Desactivar protección",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (lockBusy) scheme.onSurfaceVariant.copy(alpha = 0.5f) else scheme.error,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Los datos locales se guardan cifrados mientras la protección está activa. " +
+                    "Las copias de seguridad (archivo y Drive) no se modifican y mantienen su " +
+                    "propio cifrado opcional.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

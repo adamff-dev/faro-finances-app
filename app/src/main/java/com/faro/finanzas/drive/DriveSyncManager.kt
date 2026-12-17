@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.IntentSender
 import com.faro.finanzas.backup.BackupCodec
 import com.faro.finanzas.backup.BackupPayload
+import com.faro.finanzas.data.DataProtectionManager
 import com.faro.finanzas.data.DriveStatus
 import com.faro.finanzas.data.PortfolioRepository
 import com.faro.finanzas.data.SecureSecretStore
@@ -51,6 +52,7 @@ class DriveSyncManager(
     private val portfolioRepository: PortfolioRepository,
     private val settingsRepository: SettingsRepository,
     private val secureStore: SecureSecretStore,
+    private val dataProtection: DataProtectionManager,
     private val auth: DriveAuthManager,
     private val api: DriveApi,
 ) {
@@ -80,11 +82,17 @@ class DriveSyncManager(
 
     /** Encrypts (if enabled) the current portfolio and uploads it to the Drive backup file. */
     suspend fun uploadBackup(token: String): DriveUploadOutcome {
+        // Read the snapshot first: locking clears the in-memory portfolio, and an
+        // empty upload would overwrite a valid Drive backup with nothing.
+        val assets = portfolioRepository.assets.value
+        if (dataProtection.isLocked) {
+            throw DriveAuthException("Desbloquea Faro para poder guardar la copia en Drive.")
+        }
         val settings = settingsRepository.settings.value
         val encrypted = settings.driveEncrypt
         val payload = BackupPayload(
             baseCurrency = settings.baseCurrency,
-            assets = portfolioRepository.assets.value,
+            assets = assets,
         )
         val bytes: ByteArray? = withContext(Dispatchers.Default) {
             val createdAt = System.currentTimeMillis()
@@ -123,6 +131,8 @@ class DriveSyncManager(
      * records a "needs auth" status so the UI can ask the person to reconnect.
      */
     suspend fun runAutoBackup(): AutoBackupOutcome {
+        // Background work cannot unlock password- or fingerprint-protected data.
+        if (dataProtection.isLocked) return AutoBackupOutcome.Skipped
         val settings = settingsRepository.settings.value
         if (!settings.driveConnected || !settings.driveAutoBackup) return AutoBackupOutcome.Skipped
 

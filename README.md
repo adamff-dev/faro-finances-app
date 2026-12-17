@@ -32,7 +32,8 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
     <td align="center"><img src="docs/screenshots/cartera-sin-conexion.png" width="260" alt="Cartera sin conexión con los últimos precios guardados" /><br /><sub>Sin conexión · precios en caché</sub></td>
   </tr>
   <tr>
-    <td align="center" colspan="3"><img src="docs/screenshots/ajustes.png" width="260" alt="Ajustes y precios online" /><br /><sub>Ajustes · precios online</sub></td>
+    <td align="center" colspan="2"><img src="docs/screenshots/ajustes.png" width="260" alt="Ajustes con la protección de datos" /><br /><sub>Ajustes · protección de datos</sub></td>
+    <td align="center"><img src="docs/screenshots/bloqueo.png" width="260" alt="Pantalla de bloqueo con contraseña" /><br /><sub>Bloqueo con contraseña</sub></td>
   </tr>
 </table>
 
@@ -135,6 +136,22 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 > Para que Google Drive funcione hay que crear una vez un cliente OAuth de Android en Google Cloud.
 > Los pasos exactos están en **[docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md)**.
 
+### Protección de datos
+
+- **Bloqueo con contraseña o huella:** Faro pide la contraseña (o la huella, en Android 9 o
+  superior con biometría fuerte) al abrirse y al volver desde segundo plano. Sin desbloquear no se
+  muestran la cartera ni los precios guardados.
+- **Cifrado en reposo:** con la protección activa, `portfolio.json` y `quote_cache.json` se guardan
+  cifrados con **AES-256-GCM**. La clave de datos es aleatoria y se envuelve con la contraseña
+  (PBKDF2-HMAC-SHA256, 310.000 iteraciones) o con una clave del Android Keystore que exige huella.
+  La clave solo vive en memoria mientras Faro está desbloqueado.
+- **Migración transparente:** al activar la protección se cifran los archivos existentes; al
+  desactivarla se reescriben en claro. Si algo falla, Faro mantiene la protección anterior.
+- **Las copias de seguridad no cambian:** el formato `faro-backup` v1 y su cifrado opcional siguen
+  igual; la protección local solo afecta a los datos guardados en el dispositivo.
+- Botón **Bloquear ahora** y cambio de contraseña desde Ajustes. La contraseña no se guarda en
+  ningún sitio: si se olvida, no hay recuperación de los datos locales.
+
 ---
 
 ## APK de la entrega
@@ -203,8 +220,8 @@ $ANDROID_HOME/build-tools/36.0.0/aapt2 dump badging \
 
 ### Pruebas unitarias
 
-La lógica de negocio, las cotizaciones, la caché local y el formato de las copias están cubiertos
-por **56 pruebas en 9 suites**, todas en verde:
+La lógica de negocio, las cotizaciones, la caché local, la protección de datos y el formato de las
+copias están cubiertos por **68 pruebas en 11 suites**, todas en verde:
 
 | Suite | Qué cubre |
 |---|---|
@@ -217,6 +234,8 @@ por **56 pruebas en 9 suites**, todas en verde:
 | `DecimalInputTest` | Entrada decimal con coma o punto, límites y normalización. |
 | `IsinValidatorTest` | Validación de ISIN y normalización del texto introducido. |
 | `DriveMultipartTest` | Construcción del cuerpo multipart de la API de Google Drive. |
+| `VaultCryptoTest` | Envoltura de la clave con contraseña, PBKDF2, AES-256-GCM con AAD, detección de manipulación, truncados y metadatos inválidos. |
+| `LocalDataProtectionTest` | Cartera y caché cifradas, migración plano ↔ cifrado, bloqueo, clave incorrecta y códec de archivos locales. |
 
 ---
 
@@ -253,7 +272,11 @@ dominio es pura y testeable; la persistencia y la red quedan aisladas en reposit
   escritura atómica (archivo temporal + `fsync` + rename).
 - La caché de cotizaciones, tipos de cambio e identificadores de CoinGecko vive en
   `quote_cache.json`, también con escritura atómica y recuperación silenciosa si se daña.
-- Los ajustes viven en `SharedPreferences`.
+- Con la **protección de datos** activa, ambos archivos se cifran con AES-256-GCM y solo se leen
+  tras desbloquear. La clave de datos se guarda envuelta en `faro_lock.json` (con la contraseña o
+  con una clave del Android Keystore que exige huella); la contraseña y la huella no se almacenan.
+- Los ajustes viven en `SharedPreferences` (tema, moneda base y preferencias; no contienen la
+  cartera).
 - No hay servidor propio, analítica ni publicidad. `android:allowBackup="false"`.
 - Los tokens de Google Drive son de corta duración y nunca se guardan en disco.
 - La contraseña de cifrado de Drive se cifra con una clave AES no exportable del Android Keystore.
@@ -383,6 +406,10 @@ un POCO F1 con Android 15:
 - Cartera con varios activos, filtros, distribución, tema claro/oscuro y selector de fechas.
 - Exportación e importación de copias en claro y cifradas; contraseña incorrecta y confirmación
   antes de reemplazar la cartera.
+- Protección de datos con contraseña: activación desde Ajustes, cifrado de `portfolio.json` y
+  `quote_cache.json` (cabecera `FAROENC1`), arranque bloqueado, rechazo de contraseña incorrecta,
+  desbloqueo, cambio de contraseña (la antigua deja de valer), bloqueo manual, auto-bloqueo al
+  pasar a segundo plano y desactivación con vuelta a JSON plano.
 - Flujo de conexión con Google Drive: se abre la pantalla de acceso de Google Play Services y,
   al cancelar, Faro muestra «Autorización cancelada.» sin cerrarse.
 
@@ -392,6 +419,11 @@ Limitaciones conocidas y transparencia:
   automática) porque el entorno de desarrollo no tiene una cuenta de Google ni un cliente OAuth
   de Google Cloud. Hace falta completar la configuración de
   [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md) en un dispositivo con cuenta de Google.
+- El desbloqueo con **huella** no se ha podido verificar de extremo a extremo en el entorno de
+  desarrollo porque el emulador de pruebas no tiene una huella configurada; el flujo con contraseña
+  sí está probado. La huella usa el `BiometricPrompt` del sistema y una clave del Android Keystore.
+- Si se olvida la contraseña de protección, no hay forma de recuperar los datos locales: es una
+  decisión de diseño. Las copias de seguridad exportadas antes siguen siendo válidas.
 - Las cotizaciones dependen de servicios públicos gratuitos sin contrato de nivel de servicio:
   CoinGecko puede limitar las consultas, y justETF y Onvista son endpoints públicos no oficiales
   que podrían cambiar o limitar el acceso. Faro avisa en español y mantiene el último precio

@@ -55,6 +55,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.faro.finanzas.MainViewModel
 import com.faro.finanzas.UiEvent
+import com.faro.finanzas.data.ProtectionState
 import com.faro.finanzas.ui.components.ConfirmDialog
 import com.faro.finanzas.ui.components.PasswordPromptDialog
 import com.faro.finanzas.ui.theme.FaroTheme
@@ -75,6 +76,26 @@ fun FaroRoot(viewModel: MainViewModel) {
                     isAppearanceLightNavigationBars = !darkTheme
                 }
             }
+        }
+
+        val locked = uiState.protection as? ProtectionState.Locked
+        if (locked != null) {
+            LockScreen(
+                state = locked,
+                busy = uiState.lockBusy,
+                error = uiState.lockError,
+                biometricAvailable = uiState.biometricAvailable,
+                onUnlockPassword = viewModel::unlockWithPassword,
+                onBeginBiometricUnlock = viewModel::beginBiometricUnlock,
+                onBiometricUnlocked = viewModel::completeBiometricUnlock,
+                onBiometricCancel = viewModel::cancelBiometricUnlock,
+                onBiometricError = viewModel::onBiometricUnlockError,
+            )
+            return@FaroTheme
+        }
+        if (uiState.unlocking) {
+            UnlockingScreen()
+            return@FaroTheme
         }
 
         val navController = rememberNavController()
@@ -171,6 +192,9 @@ fun FaroRoot(viewModel: MainViewModel) {
                     composable("settings") {
                         SettingsScreen(
                             settings = uiState.settings,
+                            protection = uiState.protection,
+                            lockBusy = uiState.lockBusy,
+                            biometricAvailable = uiState.biometricAvailable,
                             driveConnecting = uiState.driveConnecting,
                             driveBusyMessage = uiState.driveBusyMessage,
                             onThemeMode = viewModel::setThemeMode,
@@ -186,6 +210,16 @@ fun FaroRoot(viewModel: MainViewModel) {
                             onDisableEncryption = viewModel::disableDriveEncryption,
                             onChangePassword = viewModel::changeDrivePassword,
                             onDisconnectDrive = viewModel::disconnectDrive,
+                            onEnablePasswordProtection = viewModel::enablePasswordProtection,
+                            onBeginBiometricSetup = viewModel::beginBiometricSetup,
+                            onCompleteBiometricSetup = viewModel::completeBiometricSetup,
+                            onCancelBiometricSetup = viewModel::cancelBiometricSetup,
+                            onBiometricSetupError = viewModel::onBiometricSetupError,
+                            onLockNow = viewModel::lockNow,
+                            onChangeProtectionPassword = viewModel::changeProtectionPassword,
+                            onDisableProtection = viewModel::disableProtection,
+                            onBeginExternalFlow = viewModel::beginExternalFlow,
+                            onEndExternalFlow = viewModel::endExternalFlow,
                         )
                     }
 
@@ -401,8 +435,3 @@ private fun DockItem(
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
