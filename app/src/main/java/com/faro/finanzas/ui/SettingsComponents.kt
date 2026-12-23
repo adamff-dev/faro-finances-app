@@ -131,13 +131,15 @@ internal fun SettingRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val contentColor = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -150,7 +152,7 @@ internal fun SettingRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = scheme.onSurface,
+                    tint = contentColor,
                     modifier = Modifier.size(19.dp),
                 )
             }
@@ -160,13 +162,13 @@ internal fun SettingRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = scheme.onSurface,
+                color = contentColor,
             )
             Spacer(Modifier.height(1.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
+                color = scheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.6f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -175,7 +177,7 @@ internal fun SettingRow(
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
             contentDescription = null,
-            tint = scheme.onSurfaceVariant,
+            tint = scheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.5f),
             modifier = Modifier.size(20.dp),
         )
     }

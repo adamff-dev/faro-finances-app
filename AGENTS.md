@@ -72,7 +72,7 @@ regresiones. Está pensado para cualquier agente o desarrollador que toque este 
 ## 3. Comandos habituales
 
 ```bash
-# Pruebas unitarias (JUnit 4, 88 tests en 12 suites)
+# Pruebas unitarias (JUnit 4, 91 tests en 13 suites)
 ./gradlew :app:testDebugUnitTest
 
 # Análisis estático de Android
@@ -319,7 +319,10 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
 - `MainActivity.onStop` (si `!isChangingConfigurations`) llama a `viewModel.onAppBackground()`;
   `onResume` llama a `onAppForeground()`. El auto-bloqueo no ocurre con `externalFlowDepth > 0`
   (SAF, consentimiento Drive), `lockBusy`/`deferredLockDepth > 0` ni dentro de `withDeferredLock`;
-  `backgroundPending` se resuelve con `settleBackgroundLock()`.
+  `backgroundPending` se resuelve con `settleBackgroundLock()`. Con `RelockTimeout` distinto de
+  `IMMEDIATELY` (1/5/15/30 min, 1 h o 4 h), `onAppBackground` programa `scheduledLockJob`; volver
+  antes del plazo lo cancela y `lockOnForegroundIfExpired()` bloquea si ya venció. Al destruirse el
+  ViewModel (`onCleared`) se bloquea siempre para no dejar la DEK viva.
 - `FaroRoot.kt` muestra el diálogo de contraseña al importar/restaurar una copia cifrada y una
   confirmación con el número de activos entrantes y actuales antes de reemplazar; si la protección
   es legacy solo con huella, muestra el diálogo obligatorio para crear contraseña de respaldo.
@@ -338,9 +341,10 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
   de icono personalizado y switch «Contabilizar en el total». No rompas la validación de ISIN nuevo
   de ETF ni el ticker obligatorio en cripto nueva.
 - `SettingsScreen`: tema, moneda base, precios online (toggle + explicación de caché),
-  **Protección local** (`SettingsCards.kt`: activar con contraseña, bloquear ahora, cambiar
-  contraseña, añadir/desactivar huella, añadir contraseña de respaldo en legacy y desactivar con
-  confirmación), copias archivo/Drive, cifrado, sobre Faro.
+  **Protección local** (`SettingsCards.kt`: activar con contraseña, tiempo antes de volver a
+  bloquear —inmediato, 1/5/15/30 min, 1 h o 4 h—, bloquear ahora, cambiar contraseña,
+  añadir/desactivar huella, añadir contraseña de respaldo en legacy y desactivar con confirmación),
+  copias archivo/Drive, cifrado, sobre Faro.
 - Los textos visibles de las pantallas y del ViewModel se cargan desde `strings.xml`
   (`stringResource`/`str(R.string...)`); no vuelvas a incrustar cadenas en Composables.
 - `QuoteUi.kt`: `QuoteCard` y `QuoteRefreshButton` compartidos; `Formatters.formatQuoteTime`
@@ -422,12 +426,16 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
   borrado, `abortProtectionRemoval()` reanuda y ambos archivos se vuelven a cifrar con la DEK.
   `changePassword` reenvuelve la misma DEK con sal nueva. Las copias de la DEK temporales
   (`pendingEnrollmentKey`, desbloqueo por huella, etc.) se limpian también al bloquear o fallar.
-- **Bloqueo:** `MainViewModel.onAppBackground()` llama a `lockApp()`; el botón «Bloquear ahora»
-  (`lockNow()`) marca el bloqueo pendiente si hay una operación en curso y se aplica al terminar.
-  `onAppForeground()` limpia `externalFlowDepth` y un consentimiento de Drive sin resultado
-  (`pendingAuthAction`/estado de conexión) para no quedar desbloqueado ni bloqueado para siempre.
-  `withDeferredLock { … }` protege operaciones largas (cambio de moneda, importación); las
-  actualizaciones de UI/caché comprueban `dataProtection.isLocked` tras cada `suspend`.
+- **Bloqueo:** `MainViewModel.onAppBackground()` bloquea de inmediato o programa un temporizador
+  según `RelockTimeout` (persistido en `SharedPreferences` con `AppSettings.relockTimeout`:
+  inmediato por defecto, 1, 5, 15 o 30 minutos, 1 hora o 4 horas). Volver antes del plazo cancela
+  el bloqueo; al vencer se llama a `lockApp()` aunque la app siga en segundo plano. El botón
+  «Bloquear ahora» (`lockNow()`) bloquea al instante o marca el bloqueo pendiente si hay una
+  operación en curso y se aplica al terminar. `onAppForeground()` limpia `externalFlowDepth` y un
+  consentimiento de Drive sin resultado (`pendingAuthAction`/estado de conexión) para no quedar
+  desbloqueado ni bloqueado para siempre. `withDeferredLock { … }` protege operaciones largas
+  (cambio de moneda, importación); las actualizaciones de UI/caché comprueban
+  `dataProtection.isLocked` tras cada `suspend`.
 - **Drive:** `DriveSyncManager.runAutoBackup()` devuelve `Skipped` si está bloqueado;
   `uploadBackup()` toma la instantánea antes de comprobar el bloqueo y lanza
   `DriveAuthException` (error en español) si se bloquea a mitad.
@@ -439,7 +447,7 @@ dist/                       Faro-v1.0.0-release.apk + SHA256SUMS (versionados)
 ## 9. Pruebas
 
 - Framework: JUnit 4 + `kotlinx.coroutines.runBlocking`; sin Robolectric ni tests instrumentados.
-- Estado actual: **88 tests en 12 suites** (ver README para detalle). Si añades pruebas, actualiza el
+- Estado actual: **91 tests en 13 suites** (ver README para detalle). Si añades pruebas, actualiza el
   recuento y la tabla del README.
 - Patrón de tests de cotizaciones: implementa un `QuoteTransport` falso que registre URLs y
   devuelva JSON o lance `IOException`/`QuoteHttpException(statusCode, retryAfterMs)`; construye
@@ -504,8 +512,9 @@ Lista mínima tras cambios en protección local:
 2. Contraseña incorrecta muestra error en español sin cargar datos; tras 3 fallos aparece la espera
    de 5 s (creciente hasta 5 min) y se mantiene al reabrir la app; la correcta desbloquea y pinta
    la cartera.
-3. Ir a inicio (segundo plano) y volver: debe pedir desbloqueo (salvo durante SAF/Drive o cambio de
-   moneda/importación en curso).
+3. Ir a inicio (segundo plano) y volver: con «Inmediatamente» debe pedir desbloqueo; con 1 minuto u
+   otra espera debe seguir desbloqueada antes del plazo y pedir desbloqueo al superarlo (salvo
+   durante SAF/Drive o cambio de moneda/importación en curso).
 4. «Bloquear ahora» bloquea al instante; «Cambiar contraseña» invalida la anterior.
 5. «Desactivar protección» elimina `faro_lock.json` y deja ambos JSON en claro.
 6. Con una protección legacy `faro_lock.json` v1 solo huella, desbloquear con huella debe pedir

@@ -1,5 +1,7 @@
 package com.faro.finanzas
 
+import com.faro.finanzas.data.RelockPolicy
+import com.faro.finanzas.data.RelockTimeout
 import com.faro.finanzas.domain.IsinValidator
 import com.faro.finanzas.util.DecimalInput
 import java.math.BigDecimal
@@ -85,5 +87,34 @@ class IsinValidatorTest {
     fun `normalizes user typing`() {
         assertEquals("IE00B4L5Y983", IsinValidator.normalize(" ie00-b4l5 y983 "))
         assertEquals(12, IsinValidator.normalize("IE00B4L5Y983EXTRA").length)
+    }
+}
+
+class RelockTimeoutTest {
+    @Test
+    fun `immediate timeout locks as soon as background starts`() {
+        assertTrue(RelockPolicy.shouldLockOnReturn(RelockTimeout.IMMEDIATELY, 1_000L, 1_000L))
+    }
+
+    @Test
+    fun `configured timeout locks only after its delay`() {
+        val started = 50_000L
+        RelockTimeout.entries.filter { it != RelockTimeout.IMMEDIATELY }.forEach { timeout ->
+            assertFalse(timeout.name, RelockPolicy.shouldLockOnReturn(timeout, started, started + timeout.delayMs - 1))
+            assertTrue(timeout.name, RelockPolicy.shouldLockOnReturn(timeout, started, started + timeout.delayMs))
+        }
+        assertEquals(60_000L, RelockTimeout.ONE_MINUTE.delayMs)
+        assertEquals(5 * 60_000L, RelockTimeout.FIVE_MINUTES.delayMs)
+        assertEquals(15 * 60_000L, RelockTimeout.FIFTEEN_MINUTES.delayMs)
+        assertEquals(30 * 60_000L, RelockTimeout.THIRTY_MINUTES.delayMs)
+        assertEquals(60 * 60_000L, RelockTimeout.ONE_HOUR.delayMs)
+        assertEquals(4 * 60 * 60_000L, RelockTimeout.FOUR_HOURS.delayMs)
+    }
+
+    @Test
+    fun `no background timestamp never locks on return`() {
+        RelockTimeout.entries.forEach { timeout ->
+            assertFalse(timeout.name, RelockPolicy.shouldLockOnReturn(timeout, 0L, 10_000_000L))
+        }
     }
 }

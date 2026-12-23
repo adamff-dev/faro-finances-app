@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import com.faro.finanzas.data.RelockTimeout
 import com.faro.finanzas.data.ThemeMode
 import com.faro.finanzas.model.Asset
 import com.faro.finanzas.model.AssetCategory
@@ -201,6 +202,17 @@ fun themeModeLabel(mode: ThemeMode): String = when (mode) {
     ThemeMode.SYSTEM -> stringResource(R.string.theme_system)
     ThemeMode.LIGHT -> stringResource(R.string.theme_light)
     ThemeMode.DARK -> stringResource(R.string.theme_dark)
+}
+
+@Composable
+fun relockTimeoutLabel(timeout: RelockTimeout): String = when (timeout) {
+    RelockTimeout.IMMEDIATELY -> stringResource(R.string.ui_inmediatamente)
+    RelockTimeout.ONE_MINUTE -> stringResource(R.string.ui_1_minuto)
+    RelockTimeout.FIVE_MINUTES -> stringResource(R.string.ui_5_minutos)
+    RelockTimeout.FIFTEEN_MINUTES -> stringResource(R.string.ui_15_minutos)
+    RelockTimeout.THIRTY_MINUTES -> stringResource(R.string.ui_30_minutos)
+    RelockTimeout.ONE_HOUR -> stringResource(R.string.ui_1_hora)
+    RelockTimeout.FOUR_HOURS -> stringResource(R.string.ui_4_horas)
 }
 
 @Composable

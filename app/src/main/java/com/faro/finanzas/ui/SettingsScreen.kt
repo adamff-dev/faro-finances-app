@@ -74,6 +74,7 @@ import com.faro.finanzas.data.AppSettings
 import com.faro.finanzas.data.DriveStatus
 import com.faro.finanzas.data.ProtectionMethod
 import com.faro.finanzas.data.ProtectionState
+import com.faro.finanzas.data.RelockTimeout
 import com.faro.finanzas.data.ThemeMode
 import com.faro.finanzas.ui.components.ConfirmDialog
 import com.faro.finanzas.ui.components.FaroCard
@@ -108,6 +109,7 @@ fun SettingsScreen(
     onRestore: () -> Unit,
     onSetAutoBackup: (Boolean) -> Unit,
     onSetAutoPriceUpdates: (Boolean) -> Unit,
+    onRelockTimeout: (RelockTimeout) -> Unit,
     onEnableEncryption: (String) -> Unit,
     onDisableEncryption: () -> Unit,
     onChangePassword: (String) -> Unit,
@@ -166,6 +168,7 @@ fun SettingsScreen(
 
     var showThemeDialog by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
+    var showRelockTimeoutDialog by remember { mutableStateOf(false) }
     var showExportOptions by remember { mutableStateOf(false) }
     var showExportPassword by remember { mutableStateOf(false) }
     var drivePasswordDialog by remember { mutableStateOf<String?>(null) }
@@ -327,6 +330,8 @@ fun SettingsScreen(
                     protection = protection,
                     lockBusy = lockBusy,
                     biometricAvailable = biometricAvailable,
+                    relockTimeout = settings.relockTimeout,
+                    onRequestRelockTimeout = { showRelockTimeoutDialog = true },
                     onRequestPasswordProtection = { showProtectionPassword = true },
                     onRequestBiometricSetup = { launchBiometricSetup() },
                     onRequestDisableBiometric = { showDisableBiometricConfirm = true },
@@ -465,6 +470,32 @@ fun SettingsScreen(
                         onClick = {
                             onCurrency(option.code)
                             showCurrencyDialog = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showRelockTimeoutDialog) {
+        FaroDialog(
+            title = stringResource(R.string.ui_rebloqueo_al_salir),
+            subtitle = stringResource(R.string.ui_rebloqueo_al_salir_hint),
+            onDismiss = { showRelockTimeoutDialog = false },
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RelockTimeout.entries.forEach { option ->
+                    OptionRow(
+                        label = relockTimeoutLabel(option),
+                        selected = settings.relockTimeout == option,
+                        onClick = {
+                            onRelockTimeout(option)
+                            showRelockTimeoutDialog = false
                         },
                     )
                 }

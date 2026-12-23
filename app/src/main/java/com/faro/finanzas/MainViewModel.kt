@@ -24,6 +24,7 @@ import com.faro.finanzas.backup.BackupWrongPasswordException
 import com.faro.finanzas.data.AppSettings
 import com.faro.finanzas.data.DriveStatus
 import com.faro.finanzas.data.ProtectionState
+import com.faro.finanzas.data.RelockTimeout
 import com.faro.finanzas.data.ThemeMode
 import com.faro.finanzas.data.VaultResult
 import com.faro.finanzas.domain.PortfolioMath
@@ -172,6 +173,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal var lockRequested = false
     internal var appInForeground = false
     internal var backgroundPending = false
+    internal var scheduledLockJob: Job? = null
+    internal var backgroundedAtElapsedMs: Long = 0L
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -255,8 +258,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        scheduledLockJob?.cancel()
+        scheduledLockJob = null
+        backgroundedAtElapsedMs = 0L
         scheduledRefreshJob?.cancel()
         runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        if (dataProtection.state.value is ProtectionState.Unlocked) {
+            // The activity is gone; do not keep the data key alive in a lingering process.
+            dataProtection.lock()
+        }
         if (dataProtection.state.value is ProtectionState.Locked) {
             portfolioRepository.clearMemoryNow()
             quoteCache.clearMemoryNow()
@@ -341,6 +351,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setRelockTimeout(timeout: RelockTimeout) {
+        settingsRepository.setRelockTimeout(timeout)
+    }
+
     // ------------------------------------------------------ Protección local
 
     /** Marks that an external system screen (SAF picker, Google consent...) is open. */
@@ -361,6 +375,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingAuthAction = null
             updateLocal { it.copy(driveConnecting = false, driveBusyMessage = null) }
         }
+        if (lockOnForegroundIfExpired()) return
+        cancelScheduledRelock()
         refreshForegroundState()
     }
 

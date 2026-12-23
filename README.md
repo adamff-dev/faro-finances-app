@@ -176,7 +176,11 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 - **Contraseña obligatoria, huella opcional:** Faro pide la contraseña al abrirse y al volver desde
   segundo plano. En Android 9 o superior, con huella configurada, se puede añadir la huella como
   método rápido de desbloqueo; la contraseña sigue siendo el método de respaldo y nunca se
-  sustituye. Sin desbloquear no se muestran la cartera ni los precios guardados.
+  sustituye. Sin desbloquear no se muestran la cartera ni los precios guardados. Desde Ajustes se
+  puede elegir el **tiempo antes de volver a bloquear** al salir de la app: inmediatamente (por
+  defecto), 1, 5, 15 o 30 minutos, 1 hora o 4 horas. Dentro de ese margen se puede volver a Faro
+  sin reintroducir la contraseña; al agotarse, la app se bloquea y pide desbloqueo antes de mostrar
+  datos.
 - **Cifrado en reposo:** con la protección activa, `portfolio.json` y `quote_cache.json` se guardan
   cifrados con **AES-256-GCM**. La clave de datos es aleatoria y se envuelve con la contraseña
   (PBKDF2-HMAC-SHA256, **600.000 iteraciones** y sal de 16 bytes). Si se activa la huella, la misma
@@ -198,8 +202,8 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
   igual (PBKDF2-HMAC-SHA256 con 310.000 iteraciones, independiente del cifrado local); la
   protección local solo afecta a los datos guardados en el dispositivo.
 - Desde Ajustes se puede **bloquear ahora**, **cambiar la contraseña**, **añadir/desactivar la
-  huella** y **desactivar la protección**. La contraseña no se guarda en ningún sitio: si se
-  olvida, no hay recuperación de los datos locales.
+  huella**, **elegir el tiempo antes de volver a bloquear** y **desactivar la protección**. La
+  contraseña no se guarda en ningún sitio: si se olvida, no hay recuperación de los datos locales.
 
 ---
 
@@ -277,7 +281,7 @@ $ANDROID_HOME/build-tools/36.0.0/aapt2 dump badging \
 ### Pruebas unitarias
 
 La lógica de negocio, las cotizaciones, la caché local, la protección de datos, los iconos y el
-formato de las copias están cubiertos por **88 pruebas en 12 suites**, todas en verde:
+formato de las copias están cubiertos por **91 pruebas en 13 suites**, todas en verde:
 
 | Suite | Qué cubre |
 |---|---|
@@ -289,6 +293,7 @@ formato de las copias están cubiertos por **88 pruebas en 12 suites**, todas en
 | `FormattingTest` (5) | Importes, porcentajes, precios, cantidades y fechas en formato español. |
 | `DecimalInputTest` (4) | Entrada decimal con coma o punto, límites y normalización. |
 | `IsinValidatorTest` (3) | Validación de ISIN y normalización del texto introducido. |
+| `RelockTimeoutTest` (3) | Opciones de tiempo antes de volver a bloquear: bloqueo inmediato, espera configurada y ausencia de bloqueo sin paso por segundo plano. |
 | `DriveMultipartTest` (2) | Construcción del cuerpo multipart de la API de Google Drive. |
 | `VaultCryptoTest` (6) | Envoltura de la clave con contraseña, PBKDF2, AES-256-GCM con AAD, detección de manipulación, truncados y metadatos inválidos. |
 | `LocalDataProtectionTest` (9) | Cartera y caché cifradas, migración plano ↔ cifrado, bloqueo, clave incorrecta, códec de archivos locales, `schemaVersion` de cartera, mutaciones en lote y recuperación desde la copia `.bak`. |
@@ -485,7 +490,8 @@ un POCO F1 con Android 15:
 - Protección de datos con contraseña: activación desde Ajustes, cifrado de `portfolio.json` y
   `quote_cache.json` (cabecera `FAROENC1`), arranque bloqueado, rechazo de contraseña incorrecta,
   bloqueo progresivo tras 3 fallos, desbloqueo, cambio de contraseña (la antigua deja de valer),
-  bloqueo manual, auto-bloqueo al pasar a segundo plano y desactivación con vuelta a JSON plano.
+  bloqueo manual, auto-bloqueo configurable al pasar a segundo plano (inmediato o con espera de
+  1/5/15/30 minutos, 1 hora o 4 horas) y desactivación con vuelta a JSON plano.
 - Recuperación local de la cartera desde `portfolio.json.bak` cuando el archivo principal está
   dañado (dejando el dañado como `portfolio.corrupt.bak`), cubierta además por pruebas unitarias.
 - Flujo de conexión con Google Drive: se abre la pantalla de acceso de Google Play Services y,

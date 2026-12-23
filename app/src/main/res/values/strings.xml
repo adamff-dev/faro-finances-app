@@ -41,7 +41,13 @@
     <string name="ui_1_aportacion">1 aportación</string>
     <string name="ui_1_compra">1 compra</string>
     <string name="ui_1_con_error">1 con error</string>
+    <string name="ui_1_hora">1 hora</string>
+    <string name="ui_1_minuto">1 minuto</string>
+    <string name="ui_15_minutos">15 minutos</string>
     <string name="ui_1_sin_cotizacion">1 sin cotización</string>
+    <string name="ui_30_minutos">30 minutos</string>
+    <string name="ui_4_horas">4 horas</string>
+    <string name="ui_5_minutos">5 minutos</string>
     <string name="ui_about_description">Una forma serena de ver tu patrimonio: efectivo, depósitos, fondos, ETF y cripto en un solo lugar, con tu rentabilidad siempre clara.</string>
     <string name="ui_about_privacy">Tus datos viven solo en este dispositivo. Faro no tiene servidores propios ni analíticas; las copias solo salen cuando tú lo decides.</string>
     <string name="ui_acerca_de">Acerca de</string>
@@ -244,6 +250,7 @@
     <string name="ui_icono_asseticons_label_selectedkey">Icono: %1$s</string>
     <string name="ui_icono_por_defecto_shortcategorylabel_category">Icono por defecto (%1$s)</string>
     <string name="ui_ie00b4l5y983">IE00B4L5Y983</string>
+    <string name="ui_inmediatamente">Inmediatamente</string>
     <string name="ui_import_confirm_empty_message">La copia contiene %1$s y se convertirá en tu cartera actual. Podrás deshacerlo justo después desde el aviso.</string>
     <string name="ui_import_confirm_replace_message">La copia contiene %1$s y reemplazará tu cartera actual (%2$s). Podrás deshacerlo justo después desde el aviso.</string>
     <string name="ui_import_encrypted_prompt_subtitle">Esta copia está cifrada. Introduce su contraseña para importarla; se reemplazarán tus activos actuales.</string>
@@ -345,6 +352,8 @@
     <string name="ui_quantitytext_unidades">%1$s unidades</string>
     <string name="ui_quotes_sources_hint">Fuentes gratuitas: CoinGecko para criptomonedas, justETF para ETF/ETC y Onvista para fondos. Los cambios de divisa usan open.er-api.com. Los últimos precios y tipos de cambio se guardan en una caché local para cargar al instante y funcionar sin conexión; si una consulta falla, Faro conserva el último precio guardado.</string>
     <string name="ui_reconectar_google_drive">Reconectar Google Drive</string>
+    <string name="ui_rebloqueo_al_salir">Tiempo antes de volver a bloquear</string>
+    <string name="ui_rebloqueo_al_salir_hint">Tiempo que Faro sigue desbloqueado al pasar a segundo plano antes de pedir de nuevo la contraseña o la huella al volver.</string>
     <string name="ui_rentabilidad_latente">Rentabilidad latente</string>
     <string name="ui_reordenar">Reordenar</string>
     <string name="ui_repite_la_contrasena">Repite la contraseña</string>

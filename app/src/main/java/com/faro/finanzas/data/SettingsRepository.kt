@@ -21,6 +21,25 @@ object DriveStatus {
     const val ERROR = "error"
 }
 
+/** Time Faro may stay unlocked in the background before locking again. */
+enum class RelockTimeout(val delayMs: Long) {
+    IMMEDIATELY(0L),
+    ONE_MINUTE(60_000L),
+    FIVE_MINUTES(5 * 60_000L),
+    FIFTEEN_MINUTES(15 * 60_000L),
+    THIRTY_MINUTES(30 * 60_000L),
+    ONE_HOUR(60 * 60_000L),
+    FOUR_HOURS(4 * 60 * 60_000L),
+}
+
+object RelockPolicy {
+    /** Whether a session backgrounded at [backgroundedAtMs] has exceeded [timeout] by [nowMs]. */
+    fun shouldLockOnReturn(timeout: RelockTimeout, backgroundedAtMs: Long, nowMs: Long): Boolean {
+        if (backgroundedAtMs <= 0L) return false
+        return nowMs - backgroundedAtMs >= timeout.delayMs
+    }
+}
+
 data class AppSettings(
     val baseCurrency: String = "EUR",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -34,6 +53,7 @@ data class AppSettings(
     val driveLastMessage: String = "",
     val driveLastEncrypted: Boolean = false,
     val autoPriceUpdates: Boolean = true,
+    val relockTimeout: RelockTimeout = RelockTimeout.IMMEDIATELY,
 )
 
 /** Small preferences store backed by SharedPreferences, exposed as a StateFlow. */
@@ -51,6 +71,9 @@ class SettingsRepository(
         val currency = prefs.getString(KEY_CURRENCY, "EUR") ?: "EUR"
         val theme = prefs.getString(KEY_THEME, ThemeMode.SYSTEM.name)
             ?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } } ?: ThemeMode.SYSTEM
+        val relockTimeout = prefs.getString(KEY_RELOCK_TIMEOUT, RelockTimeout.IMMEDIATELY.name)
+            ?.let { name -> RelockTimeout.entries.firstOrNull { it.name == name } }
+            ?: RelockTimeout.IMMEDIATELY
         val encrypt = prefs.getBoolean(KEY_DRIVE_ENCRYPT, false)
         val storedPassword = secureStore.getDrivePassword()
         return AppSettings(
@@ -67,6 +90,7 @@ class SettingsRepository(
             driveLastMessage = prefs.getString(KEY_DRIVE_LAST_MESSAGE, "") ?: "",
             driveLastEncrypted = prefs.getBoolean(KEY_DRIVE_LAST_ENCRYPTED, false),
             autoPriceUpdates = prefs.getBoolean(KEY_AUTO_PRICES, true),
+            relockTimeout = relockTimeout,
         )
     }
 
@@ -91,6 +115,7 @@ class SettingsRepository(
             putString(KEY_DRIVE_LAST_MESSAGE, settings.driveLastMessage)
             putBoolean(KEY_DRIVE_LAST_ENCRYPTED, settings.driveLastEncrypted)
             putBoolean(KEY_AUTO_PRICES, settings.autoPriceUpdates)
+            putString(KEY_RELOCK_TIMEOUT, settings.relockTimeout.name)
         }
     }
 
@@ -105,6 +130,10 @@ class SettingsRepository(
 
     fun setAutoPriceUpdates(enabled: Boolean) {
         update { it.copy(autoPriceUpdates = enabled) }
+    }
+
+    fun setRelockTimeout(timeout: RelockTimeout) {
+        update { it.copy(relockTimeout = timeout) }
     }
 
     fun markDriveConnected(email: String) {
@@ -175,5 +204,6 @@ class SettingsRepository(
         const val KEY_DRIVE_LAST_MESSAGE = "drive_last_message"
         const val KEY_DRIVE_LAST_ENCRYPTED = "drive_last_encrypted"
         const val KEY_AUTO_PRICES = "auto_price_updates"
+        const val KEY_RELOCK_TIMEOUT = "relock_timeout"
     }
 }

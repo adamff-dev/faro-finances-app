@@ -264,6 +264,7 @@ fun FaroRoot(viewModel: MainViewModel) {
                             onRestore = viewModel::restoreFromDrive,
                             onSetAutoBackup = viewModel::setDriveAutoBackup,
                             onSetAutoPriceUpdates = viewModel::setAutoPriceUpdates,
+                            onRelockTimeout = viewModel::setRelockTimeout,
                             onEnableEncryption = viewModel::enableDriveEncryption,
                             onDisableEncryption = viewModel::disableDriveEncryption,
                             onChangePassword = viewModel::changeDrivePassword,

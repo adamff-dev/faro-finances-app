@@ -74,6 +74,7 @@ import com.faro.finanzas.data.AppSettings
 import com.faro.finanzas.data.DriveStatus
 import com.faro.finanzas.data.ProtectionMethod
 import com.faro.finanzas.data.ProtectionState
+import com.faro.finanzas.data.RelockTimeout
 import com.faro.finanzas.data.ThemeMode
 import com.faro.finanzas.ui.components.ConfirmDialog
 import com.faro.finanzas.ui.components.FaroCard
@@ -422,6 +423,8 @@ internal fun ProtectionCard(
     protection: ProtectionState,
     lockBusy: Boolean,
     biometricAvailable: Boolean,
+    relockTimeout: RelockTimeout,
+    onRequestRelockTimeout: () -> Unit,
     onRequestPasswordProtection: () -> Unit,
     onRequestBiometricSetup: () -> Unit,
     onRequestDisableBiometric: () -> Unit,
@@ -526,7 +529,22 @@ internal fun ProtectionCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = scheme.outlineVariant)
+            Spacer(Modifier.height(4.dp))
+            SettingRow(
+                icon = Icons.Rounded.Lock,
+                title = stringResource(R.string.ui_rebloqueo_al_salir),
+                subtitle = relockTimeoutLabel(relockTimeout),
+                onClick = onRequestRelockTimeout,
+                enabled = !lockBusy,
+            )
+            Text(
+                text = stringResource(R.string.ui_rebloqueo_al_salir_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
             FaroPrimaryButton(
                 text = stringResource(R.string.ui_bloquear_ahora),
                 onClick = onLockNow,

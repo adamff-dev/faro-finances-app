@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
@@ -24,6 +25,8 @@ import com.faro.finanzas.backup.BackupWrongPasswordException
 import com.faro.finanzas.data.AppSettings
 import com.faro.finanzas.data.DriveStatus
 import com.faro.finanzas.data.ProtectionState
+import com.faro.finanzas.data.RelockPolicy
+import com.faro.finanzas.data.RelockTimeout
 import com.faro.finanzas.data.ThemeMode
 import com.faro.finanzas.data.VaultResult
 import com.faro.finanzas.domain.PortfolioMath
@@ -82,19 +85,62 @@ fun MainViewModel.endExternalFlow() {
     if (externalFlowDepth > 0) externalFlowDepth--
 }
 
+internal fun MainViewModel.cancelScheduledRelock() {
+    scheduledLockJob?.cancel()
+    scheduledLockJob = null
+    backgroundedAtElapsedMs = 0L
+}
+
 /** Locks protected data when Faro goes to the background (except during external flows). */
 fun MainViewModel.onAppBackground() {
     appInForeground = false
     if (externalFlowDepth > 0) return
-    if (_local.value.lockBusy || deferredLockDepth > 0) {
-        backgroundPending = true
+    val timeout = settingsRepository.settings.value.relockTimeout
+    if (timeout == RelockTimeout.IMMEDIATELY) {
+        cancelScheduledRelock()
+        if (_local.value.lockBusy || deferredLockDepth > 0) {
+            backgroundPending = true
+            return
+        }
+        lockNow()
         return
     }
+    if (dataProtection.state.value !is ProtectionState.Unlocked) return
+    scheduledLockJob?.cancel()
+    backgroundPending = false
+    backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+    scheduledLockJob = viewModelScope.launch {
+        delay(timeout.delayMs)
+        scheduledLockJob = null
+        backgroundedAtElapsedMs = 0L
+        if (!appInForeground && externalFlowDepth == 0 &&
+            dataProtection.state.value is ProtectionState.Unlocked
+        ) {
+            lockNow()
+        }
+    }
+}
+
+/** Locks on return if the configured background grace period has elapsed. */
+internal fun MainViewModel.lockOnForegroundIfExpired(): Boolean {
+    if (dataProtection.state.value !is ProtectionState.Unlocked) {
+        cancelScheduledRelock()
+        return false
+    }
+    val expired = RelockPolicy.shouldLockOnReturn(
+        settingsRepository.settings.value.relockTimeout,
+        backgroundedAtElapsedMs,
+        SystemClock.elapsedRealtime(),
+    )
+    if (!expired) return false
+    cancelScheduledRelock()
     lockNow()
+    return true
 }
 
 fun MainViewModel.lockNow() {
     if (dataProtection.state.value !is ProtectionState.Unlocked) return
+    cancelScheduledRelock()
     if (_local.value.lockBusy || deferredLockDepth > 0) {
         lockRequested = true
         return
@@ -133,6 +179,7 @@ private fun MainViewModel.lockApp() {
     if (dataProtection.state.value !is ProtectionState.Unlocked) return
     lockRequested = false
     backgroundPending = false
+    cancelScheduledRelock()
     dataProtection.lock()
     scheduledRefreshJob?.cancel()
     scheduledRefreshJob = null
