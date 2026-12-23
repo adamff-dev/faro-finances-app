@@ -2,6 +2,7 @@ package com.faro.finanzas.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.faro.finanzas.util.Currencies
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,19 +79,19 @@ class SettingsRepository(
     }
 
     private fun persist(settings: AppSettings) {
-        prefs.edit()
-            .putString(KEY_CURRENCY, settings.baseCurrency)
-            .putString(KEY_THEME, settings.themeMode.name)
-            .putBoolean(KEY_DRIVE_CONNECTED, settings.driveConnected)
-            .putString(KEY_DRIVE_EMAIL, settings.driveEmail)
-            .putBoolean(KEY_DRIVE_AUTO, settings.driveAutoBackup)
-            .putBoolean(KEY_DRIVE_ENCRYPT, settings.driveEncrypt)
-            .putLong(KEY_DRIVE_LAST_AT, settings.driveLastBackupAt)
-            .putString(KEY_DRIVE_LAST_STATUS, settings.driveLastStatus)
-            .putString(KEY_DRIVE_LAST_MESSAGE, settings.driveLastMessage)
-            .putBoolean(KEY_DRIVE_LAST_ENCRYPTED, settings.driveLastEncrypted)
-            .putBoolean(KEY_AUTO_PRICES, settings.autoPriceUpdates)
-            .apply()
+        prefs.edit {
+            putString(KEY_CURRENCY, settings.baseCurrency)
+            putString(KEY_THEME, settings.themeMode.name)
+            putBoolean(KEY_DRIVE_CONNECTED, settings.driveConnected)
+            putString(KEY_DRIVE_EMAIL, settings.driveEmail)
+            putBoolean(KEY_DRIVE_AUTO, settings.driveAutoBackup)
+            putBoolean(KEY_DRIVE_ENCRYPT, settings.driveEncrypt)
+            putLong(KEY_DRIVE_LAST_AT, settings.driveLastBackupAt)
+            putString(KEY_DRIVE_LAST_STATUS, settings.driveLastStatus)
+            putString(KEY_DRIVE_LAST_MESSAGE, settings.driveLastMessage)
+            putBoolean(KEY_DRIVE_LAST_ENCRYPTED, settings.driveLastEncrypted)
+            putBoolean(KEY_AUTO_PRICES, settings.autoPriceUpdates)
+        }
     }
 
     fun setBaseCurrency(code: String) {

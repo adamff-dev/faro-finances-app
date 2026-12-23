@@ -25,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,7 @@ import com.faro.finanzas.ui.components.FaroCard
 import com.faro.finanzas.ui.components.InlineNotice
 import com.faro.finanzas.util.Formatters
 import java.math.BigDecimal
+import com.faro.finanzas.R
 
 /** Quote panel shared by the asset form and the asset detail screen. */
 @Composable
@@ -43,14 +45,16 @@ internal fun QuoteCard(
     loading: Boolean,
     error: String?,
     modifier: Modifier = Modifier,
-    title: String = "Cotización online",
-    priceUnitLabel: String = "por unidad",
+    title: String? = null,
+    priceUnitLabel: String? = null,
     nativePrice: BigDecimal? = null,
     nativeCurrency: String = "",
     note: String? = null,
     onRefresh: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val resolvedTitle = title ?: stringResource(R.string.ui_cotizacion_online)
+    val resolvedPriceUnitLabel = priceUnitLabel ?: stringResource(R.string.ui_por_unidad)
     val hasPrice = price != null && price.signum() > 0
     FaroCard(
         modifier = modifier,
@@ -77,19 +81,26 @@ internal fun QuoteCard(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = title,
+                    text = resolvedTitle,
                     style = MaterialTheme.typography.titleSmall,
                     color = scheme.onSurface,
                 )
                 Spacer(Modifier.size(2.dp))
                 val subtitle = when {
                     updatedAt > 0L && source.isNotBlank() ->
-                        "$source · ${Formatters.formatQuoteTime(updatedAt)}"
-                    updatedAt > 0L -> "Actualizado: ${Formatters.formatQuoteTime(updatedAt)}"
+                        stringResource(
+                            R.string.ui_source_formatters_formatquotetime_updatedat,
+                            source,
+                            Formatters.formatQuoteTime(updatedAt),
+                        )
+                    updatedAt > 0L -> stringResource(
+                        R.string.ui_actualizado_formatters_formatquotetime_updatedat,
+                        Formatters.formatQuoteTime(updatedAt),
+                    )
                     source.isNotBlank() -> source
-                    loading -> "Consultando…"
-                    hasPrice -> "Precio guardado manualmente"
-                    else -> "Precio automático"
+                    loading -> stringResource(R.string.ui_consultando)
+                    hasPrice -> stringResource(R.string.ui_precio_guardado_manualmente)
+                    else -> stringResource(R.string.ui_precio_automatico)
                 }
                 Text(
                     text = subtitle,
@@ -122,7 +133,7 @@ internal fun QuoteCard(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (loading) "Consultando…" else "Actualizar",
+                        text = if (loading) stringResource(R.string.ui_consultando) else stringResource(R.string.ui_actualizar),
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                     )
@@ -144,7 +155,7 @@ internal fun QuoteCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = priceUnitLabel,
+                        text = resolvedPriceUnitLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(bottom = 3.dp),
@@ -156,7 +167,11 @@ internal fun QuoteCard(
                 ) {
                     Spacer(Modifier.size(4.dp))
                     Text(
-                        text = "Cotización original: ${Formatters.price(nativePrice, nativeCurrency)} ($nativeCurrency)",
+                        text = stringResource(
+                            R.string.ui_cotizacion_original_formatters_price_nativeprice_nativec,
+                            Formatters.price(nativePrice, nativeCurrency),
+                            nativeCurrency,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -180,7 +195,7 @@ internal fun QuoteCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Consultando cotización…",
+                        text = stringResource(R.string.ui_consultando_cotizacion),
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant,
                     )
@@ -188,7 +203,7 @@ internal fun QuoteCard(
             }
 
             else -> {
-                val text = note ?: "Se consultará automáticamente al guardar."
+                val text = note ?: stringResource(R.string.ui_se_consultara_automaticamente_al_guardar)
                 Text(
                     text = text,
                     style = MaterialTheme.typography.bodySmall,
@@ -236,7 +251,7 @@ internal fun QuoteRefreshButton(
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Actualizar cotizaciones",
+                    contentDescription = stringResource(R.string.ui_actualizar_cotizaciones),
                     tint = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.4f),
                     modifier = Modifier.size(19.dp),
                 )

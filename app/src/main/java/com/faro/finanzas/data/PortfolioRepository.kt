@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import com.faro.finanzas.model.Asset
 import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,7 +16,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
-private data class PortfolioFile(val assets: List<Asset> = emptyList())
+private data class PortfolioFile(
+    val schemaVersion: Int = SCHEMA_VERSION,
+    val assets: List<Asset> = emptyList(),
+) {
+    companion object {
+        /** Version 1 is the original `{ "assets": [...] }` format; the field is optional. */
+        const val SCHEMA_VERSION = 1
+    }
+}
 
 /**
  * Stores the portfolio as an atomic local file. Nothing leaves the device from here.
@@ -31,6 +38,7 @@ class PortfolioRepository internal constructor(
         this(context.applicationContext.filesDir, protection)
 
     private val file = File(filesDir, FILE_NAME)
+    private val backupFile = File(filesDir, "$FILE_NAME.bak")
     private val aad = VaultCrypto.fileAad(FILE_NAME)
     private val json = Json {
         ignoreUnknownKeys = true
@@ -62,18 +70,33 @@ class PortfolioRepository internal constructor(
     }
 
     private fun load(): List<Asset> {
-        if (!file.exists()) return emptyList()
-        return try {
-            val raw = file.readBytes()
-            val bytes = LocalFileCodec.decodeForRead(raw, aad, protection) ?: return emptyList()
-            json.decodeFromString<PortfolioFile>(bytes.toString(Charsets.UTF_8)).assets
-        } catch (e: Exception) {
-            Log.e(TAG, "No se pudo leer la cartera local", e)
+        if (file.exists()) {
+            val parsed = runCatching { parse(file.readBytes()) }
+            if (parsed.isSuccess) return parsed.getOrThrow()
+            Log.e(TAG, "No se pudo leer la cartera local; se intenta la copia de seguridad", parsed.exceptionOrNull())
             runCatching {
                 file.copyTo(File(filesDir, "portfolio.corrupt.bak"), overwrite = true)
             }
-            emptyList()
         }
+        if (backupFile.exists()) {
+            val recovered = runCatching { parse(backupFile.readBytes()) }
+            if (recovered.isSuccess) {
+                Log.w(TAG, "Cartera recuperada desde la copia de seguridad local")
+                return recovered.getOrThrow()
+            }
+            Log.e(TAG, "Tampoco se pudo leer la copia de seguridad local", recovered.exceptionOrNull())
+        }
+        return emptyList()
+    }
+
+    private fun parse(rawBytes: ByteArray): List<Asset> {
+        val bytes = LocalFileCodec.decodeForRead(rawBytes, aad, protection)
+            ?: throw IllegalStateException("Los datos están bloqueados.")
+        val decoded = json.decodeFromString<PortfolioFile>(bytes.toString(Charsets.UTF_8))
+        if (decoded.schemaVersion !in 1..PortfolioFile.SCHEMA_VERSION) {
+            throw IllegalArgumentException("Versión de cartera no compatible: ${decoded.schemaVersion}")
+        }
+        return decoded.assets
     }
 
     suspend fun replaceAll(assets: List<Asset>) = mutex.withLock {
@@ -110,6 +133,24 @@ class PortfolioRepository internal constructor(
         updated
     }
 
+    /** Applies several transforms to the latest assets and persists the result in one write. */
+    suspend fun mutateAssets(transforms: Map<String, (Asset) -> Asset>): Map<String, Asset> =
+        mutex.withLock {
+            if (protection?.isLocked == true || transforms.isEmpty()) return@withLock emptyMap()
+            val updated = mutableMapOf<String, Asset>()
+            val next = _assets.value.map { asset ->
+                val transform = transforms[asset.id] ?: return@map asset
+                val transformed = transform(asset)
+                updated[asset.id] = transformed
+                transformed
+            }
+            if (updated.isEmpty()) return@withLock emptyMap()
+            write(next)
+            if (protection?.isLocked == true) return@withLock emptyMap()
+            _assets.value = next
+            updated
+        }
+
     private suspend fun mutate(transform: (List<Asset>) -> List<Asset>) = mutex.withLock {
         if (protection?.isLocked == true) return@withLock
         val next = transform(_assets.value)
@@ -136,15 +177,9 @@ class PortfolioRepository internal constructor(
             protection = protection,
             forcePlain = forcePlain,
         )
-        val tmp = File(filesDir, "$FILE_NAME.tmp")
-        FileOutputStream(tmp).use { output ->
-            output.write(bytes)
-            output.fd.sync()
-        }
-        if (!tmp.renameTo(file)) {
-            tmp.copyTo(file, overwrite = true)
-            tmp.delete()
-        }
+        AtomicFiles.write(file, bytes)
+        runCatching { AtomicFiles.write(backupFile, bytes) }
+            .onFailure { Log.w(TAG, "No se pudo actualizar la copia de seguridad local", it) }
     }
 
     private companion object {

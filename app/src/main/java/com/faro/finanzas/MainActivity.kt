@@ -1,5 +1,6 @@
 package com.faro.finanzas
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
@@ -14,6 +15,7 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels { MainViewModel.Factory(application) }
 
+    @SuppressLint("AppBundleLocaleChanges")
     override fun attachBaseContext(newBase: Context) {
         // Faro is a Spanish-only app: use Spanish resources (including Material
         // components) even when the device language is different.

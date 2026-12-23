@@ -148,13 +148,20 @@ Google tarda unos minutos en reconocer un cliente OAuth nuevo (a veces hasta 15�
 
 - Faro crea o actualiza **un único archivo** llamado `Faro-backup.json` en la raíz de Mi unidad.
   No crea una copia nueva cada día: sobrescribe la anterior.
-- **Restaurar** descarga ese archivo y pide confirmación antes de reemplazar tu cartera.
+- **Restaurar** descarga ese archivo y, si la copia está cifrada, pide su contraseña. Después
+  muestra una confirmación con el número de activos de la copia y de la cartera actual antes de
+  reemplazarla. Al confirmar aparece un aviso con **Deshacer** que restaura la cartera y la moneda
+  base anteriores mientras Faro siga desbloqueado; al bloquear la app se descarta.
 - **Copia automática diaria** usa WorkManager: se ejecuta cada 24 horas, solo con conexión, aunque
   no abras la app. Al activarla se hace una copia inmediata.
 - Si el acceso necesita que vuelvas a autorizar, la tarjeta muestra el aviso y el botón
   **Reconectar Google Drive**.
 - Si activas **Cifrar copia en Drive**, la contraseña se guarda cifrada con el Android Keystore.
   Si olvidas esa contraseña, las copias cifradas de Drive no se pueden recuperar.
+- La **protección local** de Faro (contraseña obligatoria y huella opcional en Ajustes) es
+  independiente del cifrado de Drive: protege `portfolio.json` y `quote_cache.json` en el
+  dispositivo, mientras que la contraseña de Drive cifra el archivo `Faro-backup.json`. La copia
+  automática diaria se omite si Faro está bloqueado.
 
 ---
 
@@ -190,6 +197,10 @@ compilación de depuración, su paquete y su firma son distintos y necesitan su 
 - El token de acceso de Google es de corta duración y **no se guarda** en disco.
 - El permiso `drive.file` limita el acceso al archivo de copia que crea Faro.
 - La contraseña de cifrado de Drive se protege con una clave AES no exportable del Android Keystore.
+- Si activas la protección local, la cartera y la caché se cifran en el dispositivo con AES-256-GCM;
+  la clave de datos se envuelve con tu contraseña local (PBKDF2-HMAC-SHA256, 600.000 iteraciones) y,
+  opcionalmente, con una clave del Android Keystore que exige huella. Esa protección no cambia el
+  formato de `Faro-backup.json` (`faro-backup` v1, 310.000 iteraciones si la copia está cifrada).
 - Desinstalar Faro no borra `Faro-backup.json` de tu Drive. Puedes eliminarlo desde Google Drive o
   revocar el acceso de Faro en <https://myaccount.google.com/permissions>.
 
@@ -201,5 +212,8 @@ La configuración de Google Cloud **no se puede automatizar desde el proyecto**:
 cuenta y de tus credenciales. En el entorno de desarrollo se comprobó que Faro abre correctamente
 la pantalla de acceso de Google Play Services y que cancelar vuelve a la app con un mensaje claro,
 pero **no se pudo probar una conexión real, una subida, una restauración ni la copia automática**
-porque no había una cuenta de Google ni un cliente OAuth disponibles. Una vez completados los pasos
-de esta guía en un móvil real, esas funciones quedan operativas.
+porque no había una cuenta de Google ni un cliente OAuth disponibles. El flujo de restauración con
+contraseña, confirmación y «Deshacer» está implementado y comparte código con la importación de
+archivos, pero también requiere una cuenta y un cliente OAuth reales para verificarse de extremo a
+extremo. Una vez completados los pasos de esta guía en un móvil real, esas funciones quedan
+operativas.

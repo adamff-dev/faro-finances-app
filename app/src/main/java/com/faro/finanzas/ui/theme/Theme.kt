@@ -1,5 +1,6 @@
 package com.faro.finanzas.ui.theme
 
+import android.annotation.SuppressLint
 import android.content.res.Configuration
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +35,7 @@ private val FaroShapes = Shapes(
     extraLarge = RoundedCornerShape(30.dp),
 )
 
+@SuppressLint("AppBundleLocaleChanges")
 @Composable
 fun FaroTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),

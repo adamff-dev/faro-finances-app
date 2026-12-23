@@ -8,6 +8,7 @@ import com.faro.finanzas.model.Purchase
 import java.math.BigDecimal
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -348,6 +349,58 @@ class PortfolioMathTest {
         } catch (_: IllegalArgumentException) {
             // expected
         }
+    }
+
+    @Test
+    fun `pending online prices are excluded from summary and allocations`() {
+        val priced = Asset(
+            id = "crypto",
+            name = "Bitcoin",
+            symbol = "BTC",
+            category = AssetCategory.CRYPTO,
+            currentPrice = bd("50000"),
+            purchases = listOf(purchase("pc", "0.1", "40000")),
+        )
+        val pendingCrypto = Asset(
+            id = "pending-crypto",
+            name = "Ethereum",
+            symbol = "ETH",
+            category = AssetCategory.CRYPTO,
+            currentPrice = BigDecimal.ZERO,
+            purchases = listOf(purchase("pe", "1", "2000")),
+        )
+        val pendingEtf = Asset(
+            id = "pending-etf",
+            name = "MSCI World",
+            symbol = "VWCE",
+            category = AssetCategory.ETF,
+            currentPrice = BigDecimal.ZERO,
+            purchases = listOf(purchase("pf", "2", "100")),
+            isin = "IE00B4L5Y983",
+        )
+        val assets = listOf(priced, pendingCrypto, pendingEtf)
+        assertTrue(PortfolioMath.isPendingQuote(pendingCrypto))
+        assertTrue(PortfolioMath.isPendingQuote(pendingEtf))
+        assertFalse(PortfolioMath.isPendingQuote(priced))
+
+        val summary = PortfolioMath.summary(assets)
+        assertEquals(bd("5000"), summary.totalValue)
+        assertEquals(bd("4000"), summary.totalCost)
+        assertEquals(bd("1000"), summary.unrealizedPnl)
+        assertEquals(bd("25"), summary.unrealizedPnlPercent)
+        assertEquals(1, summary.assetCount)
+        assertEquals(listOf(priced), PortfolioMath.includedInTotals(assets))
+        assertEquals(listOf(pendingCrypto, pendingEtf), PortfolioMath.excludedFromTotals(assets))
+
+        val allocation = PortfolioMath.allocation(assets)
+        assertEquals(listOf(AssetCategory.CRYPTO), allocation.map { it.category })
+        assertEquals(bd("5000"), allocation.single().value)
+        assertEquals(bd("100"), allocation.single().share)
+
+        val byAsset = PortfolioMath.assetAllocation(assets)
+        assertEquals(listOf("crypto"), byAsset.map { it.asset.id })
+        assertEquals(bd("5000"), byAsset.single().value)
+        assertEquals(bd("100"), byAsset.single().share)
     }
 
     @Test

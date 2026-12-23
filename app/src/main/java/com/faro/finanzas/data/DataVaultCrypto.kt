@@ -35,9 +35,19 @@ sealed interface ProtectionState {
     data class Locked(
         val method: ProtectionMethod?,
         val error: String? = null,
+        /** True when a fingerprint can also unlock the app. */
+        val biometricEnabled: Boolean = false,
+        /** True for old fingerprint-only metadata that still needs a password fallback. */
+        val legacyBiometricOnly: Boolean = false,
     ) : ProtectionState
 
-    data class Unlocked(val method: ProtectionMethod) : ProtectionState
+    data class Unlocked(
+        val method: ProtectionMethod,
+        /** True when a fingerprint can also unlock the app. */
+        val biometricEnabled: Boolean = false,
+        /** True for old fingerprint-only metadata until a password is configured. */
+        val needsPasswordSetup: Boolean = false,
+    ) : ProtectionState
 }
 
 sealed interface VaultResult {
@@ -51,13 +61,23 @@ class VaultFormatException(message: String) : Exception(message)
 
 @Serializable
 data class ProtectionMetadata(
-    val version: Int = 1,
-    val method: String,
+    val version: Int = VaultCrypto.VERSION,
+    val method: String = ProtectionMethod.PASSWORD.name,
     val kdf: String = VaultCrypto.KDF,
     val iterations: Int = VaultCrypto.ITERATIONS,
     val salt: String = "",
+    /** Data key wrapped with the password-derived key (or the biometric key in v1). */
     val wrappedKey: String = "",
-)
+    /**
+     * Additional wrap of the data key with the Android Keystore biometric key.
+     * Only present when fingerprint unlock is enabled alongside a password.
+     */
+    val biometricWrappedKey: String = "",
+) {
+    val hasBiometricWrap: Boolean
+        get() = biometricWrappedKey.isNotBlank() ||
+            (version == 1 && method.equals(ProtectionMethod.BIOMETRIC.name, ignoreCase = true))
+}
 
 /**
  * Pure cryptographic helpers for local data protection:
@@ -67,10 +87,12 @@ data class ProtectionMetadata(
  *   requires user authentication for every use.
  */
 object VaultCrypto {
-    const val VERSION = 1
+    const val VERSION = 2
     const val KDF = "PBKDF2WithHmacSHA256"
     const val CIPHER = "AES/GCM/NoPadding"
-    const val ITERATIONS = 310_000
+
+    /** Current PBKDF2 work factor. Old metadata keeps its own value and is upgraded on unlock. */
+    const val ITERATIONS = 600_000
     const val MIN_PASSWORD_LENGTH = 8
     const val MIN_ITERATIONS = 10_000
     const val MAX_ITERATIONS = 2_000_000
@@ -196,7 +218,7 @@ object ProtectionMetadataCodec {
     }
 
     fun validate(metadata: ProtectionMetadata): ProtectionMetadata {
-        if (metadata.version != VaultCrypto.VERSION) {
+        if (metadata.version !in 1..VaultCrypto.VERSION) {
             throw VaultFormatException("La versión de protección no es compatible.")
         }
         val method = ProtectionMethod.entries.firstOrNull {
@@ -204,7 +226,11 @@ object ProtectionMetadataCodec {
         } ?: throw VaultFormatException("El método de protección no es válido.")
         val wrapped = decodeBase64(metadata.wrappedKey)
         VaultCrypto.decodeWrappedKey(wrapped)
-        if (method == ProtectionMethod.PASSWORD) {
+        if (metadata.version == 1 && method == ProtectionMethod.BIOMETRIC) {
+            // Legacy fingerprint-only format: the single wrapped key is the biometric wrap.
+            return metadata.copy(method = method.name, version = 1)
+        }
+        if (metadata.version == 1 || method == ProtectionMethod.PASSWORD) {
             if (metadata.kdf != VaultCrypto.KDF) {
                 throw VaultFormatException("La derivación de clave no es compatible.")
             }
@@ -213,6 +239,13 @@ object ProtectionMetadataCodec {
             }
             val salt = decodeBase64(metadata.salt)
             if (salt.size < 8) throw VaultFormatException("La sal de protección no es válida.")
+        }
+        if (method == ProtectionMethod.BIOMETRIC && metadata.version >= 2) {
+            throw VaultFormatException("La protección con huella necesita una contraseña de respaldo.")
+        }
+        if (metadata.biometricWrappedKey.isNotBlank()) {
+            val biometric = decodeBase64(metadata.biometricWrappedKey)
+            VaultCrypto.decodeWrappedKey(biometric)
         }
         return metadata.copy(method = method.name)
     }

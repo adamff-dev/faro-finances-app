@@ -9,10 +9,14 @@ import java.io.IOException
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.net.URLEncoder
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -22,144 +26,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-
-open class QuoteException(message: String) : Exception(message)
-
-/** Network/connectivity failure while contacting a quote provider. */
-class QuoteNetworkException(message: String) : QuoteException(message)
-
-/** HTTP non-2xx error thrown by a [QuoteTransport]. */
-class QuoteHttpException(val statusCode: Int) : Exception("HTTP $statusCode")
-
-/** Performs the HTTP GET used by [QuoteService]; injectable for tests. */
-fun interface QuoteTransport {
-    suspend fun get(url: String, referer: String?): String
-}
-
-private const val QUOTE_BROWSER_USER_AGENT =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
-
-/** Default transport backed by OkHttp with a browser-like User-Agent. */
-class OkHttpQuoteTransport(
-    private val client: OkHttpClient = QuoteService.defaultClient(),
-) : QuoteTransport {
-    override suspend fun get(url: String, referer: String?): String = withContext(Dispatchers.IO) {
-        val builder = Request.Builder()
-            .url(url)
-            .header("User-Agent", QUOTE_BROWSER_USER_AGENT)
-            .header("Accept", "application/json")
-            .get()
-        if (referer != null) builder.header("Referer", referer)
-        client.newCall(builder.build()).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw QuoteHttpException(response.code)
-            text
-        }
-    }
-}
-
-/** A price converted to the app's base currency, with provenance for the UI. */
-data class QuoteResult(
-    val price: BigDecimal,
-    val source: String,
-    val nativePrice: BigDecimal = price,
-    val nativeCurrency: String = "",
-    val fetchedAt: Long = System.currentTimeMillis(),
-    /** True when the result comes from the local cache because there is no connection. */
-    val fromCache: Boolean = false,
-)
-
-/** Pure rules that decide which assets can ask a free provider for a price. */
-object QuoteEligibility {
-    fun supportsOnlineQuotes(category: AssetCategory): Boolean =
-        category == AssetCategory.ETF || category == AssetCategory.FUND || category == AssetCategory.CRYPTO
-
-    fun etfIsin(isin: String, symbol: String = ""): String? {
-        val normalized = IsinValidator.normalize(isin)
-        if (IsinValidator.isValid(normalized)) return normalized
-        val fallback = IsinValidator.normalize(symbol)
-        return fallback.takeIf { IsinValidator.isValid(it) }
-    }
-
-    fun fundIsin(symbol: String): String? {
-        val normalized = IsinValidator.normalize(symbol)
-        return normalized.takeIf { IsinValidator.isValid(it) }
-    }
-
-    fun symbolQuery(symbol: String, name: String = ""): String =
-        symbol.trim().ifEmpty { name.trim() }
-
-    /** Identifier sent to the provider, or null when the asset cannot be looked up online. */
-    fun lookupIdentifier(
-        category: AssetCategory,
-        name: String,
-        symbol: String,
-        isin: String,
-    ): String? = when (category) {
-        AssetCategory.ETF -> etfIsin(isin, symbol)
-        AssetCategory.FUND -> fundIsin(symbol)
-        AssetCategory.CRYPTO -> symbolQuery(symbol, name).takeIf { it.isNotEmpty() }
-        else -> null
-    }
-
-    /** Stable key used by the UI to discard stale lookups when the identifier changes. */
-    fun quoteKey(
-        category: AssetCategory,
-        name: String,
-        symbol: String,
-        isin: String,
-    ): String? {
-        val identifier = lookupIdentifier(category, name, symbol, isin) ?: return null
-        return "${category.name}:${identifier.uppercase(Locale.ROOT)}"
-    }
-
-    /**
-     * True when two versions of an asset resolve to the same online identifier.
-     * For priced categories the quote key decides (crypto ticker falls back to
-     * name); when neither version has an identifier, symbol/ISIN must match.
-     */
-    fun sameQuoteIdentity(
-        category: AssetCategory,
-        name: String,
-        symbol: String,
-        isin: String,
-        otherCategory: AssetCategory,
-        otherName: String,
-        otherSymbol: String,
-        otherIsin: String,
-    ): Boolean {
-        if (category != otherCategory) return false
-        val current = quoteKey(category, name, symbol, isin)
-        val other = quoteKey(otherCategory, otherName, otherSymbol, otherIsin)
-        return if (current != null || other != null) {
-            current == other
-        } else {
-            symbol == otherSymbol && isin == otherIsin
-        }
-    }
-
-    fun canUpdateOnline(asset: Asset): Boolean = when (asset.category) {
-        AssetCategory.ETF -> etfIsin(asset.isin, asset.symbol) != null
-        AssetCategory.FUND -> fundIsin(asset.symbol) != null
-        AssetCategory.CRYPTO -> symbolQuery(asset.symbol, asset.name).isNotEmpty()
-        else -> false
-    }
-
-    fun isPendingQuote(asset: Asset): Boolean =
-        supportsOnlineQuotes(asset.category) && asset.currentPrice.signum() <= 0
-
-    fun needsRefresh(asset: Asset, now: Long, intervalMs: Long): Boolean =
-        supportsOnlineQuotes(asset.category) &&
-            canUpdateOnline(asset) &&
-            (asset.priceUpdatedAt <= 0L || now - asset.priceUpdatedAt >= intervalMs)
-
-    fun missingIdentifierMessage(category: AssetCategory): String = when (category) {
-        AssetCategory.ETF -> "Añade el ISIN del ETF/ETC para actualizar el precio online."
-        AssetCategory.FUND -> "Añade un ISIN válido para actualizar el precio online."
-        AssetCategory.CRYPTO -> "Añade el ticker de la criptomoneda (por ejemplo, BTC)."
-        else -> "Este activo no tiene cotización online."
-    }
-}
 
 /**
  * Free, key-less price lookup:
@@ -171,16 +37,41 @@ object QuoteEligibility {
 class QuoteService(
     private val transport: QuoteTransport = OkHttpQuoteTransport(),
     private val cache: QuoteCacheStore? = null,
+    private val retryDelay: suspend (Long) -> Unit = { delay(it) },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val fxCache = ConcurrentHashMap<String, CachedRates>()
     private val coinIdCache = ConcurrentHashMap<String, String>()
+    private val fundEntityCache = ConcurrentHashMap<String, String>()
+    private val anomalousPriceCandidates = ConcurrentHashMap<String, BigDecimal>()
 
     private data class CachedRates(val fetchedAt: Long, val rates: Map<String, BigDecimal>)
 
-    suspend fun fetchAssetQuote(asset: Asset, baseCurrency: String): QuoteResult =
-        fetchDraftQuote(asset.category, asset.name, asset.symbol, asset.isin, baseCurrency)
+    suspend fun fetchAssetQuote(
+        asset: Asset,
+        baseCurrency: String,
+        persistCache: Boolean = true,
+    ): QuoteResult {
+        val key = QuoteEligibility.quoteKey(asset.category, asset.name, asset.symbol, asset.isin)
+        val result = fetchQuoteValue(
+            category = asset.category,
+            name = asset.name,
+            symbol = asset.symbol,
+            isin = asset.isin,
+            baseCurrency = baseCurrency,
+        )
+        if (key != null) {
+            val previousPrice = asset.currentPrice.takeIf {
+                asset.priceUpdatedAt > 0L && it.signum() > 0
+            }
+            if (previousPrice != null) {
+                checkPriceAnomaly(key, baseCurrency, previousPrice, result.price)
+            }
+            if (persistCache) cache?.putQuotes(listOf(cachedEntry(key, baseCurrency, result)))
+        }
+        return result
+    }
 
     suspend fun fetchDraftQuote(
         category: AssetCategory,
@@ -189,26 +80,14 @@ class QuoteService(
         isin: String,
         baseCurrency: String,
         allowCacheFallback: Boolean = false,
+        persistCache: Boolean = true,
     ): QuoteResult {
         val key = QuoteEligibility.quoteKey(category, name, symbol, isin)
         return try {
-            val result = when (category) {
-                AssetCategory.CRYPTO -> fetchCrypto(name, symbol, baseCurrency)
-                AssetCategory.ETF -> {
-                    val resolved = QuoteEligibility.etfIsin(isin, symbol)
-                        ?: throw QuoteException(QuoteEligibility.missingIdentifierMessage(category))
-                    fetchEtf(resolved, baseCurrency)
-                }
-
-                AssetCategory.FUND -> {
-                    val resolved = QuoteEligibility.fundIsin(symbol)
-                        ?: throw QuoteException(QuoteEligibility.missingIdentifierMessage(category))
-                    fetchFund(resolved, baseCurrency)
-                }
-
-                else -> throw QuoteException(QuoteEligibility.missingIdentifierMessage(category))
+            val result = fetchQuoteValue(category, name, symbol, isin, baseCurrency)
+            if (key != null && persistCache) {
+                cache?.putQuotes(listOf(cachedEntry(key, baseCurrency, result)))
             }
-            if (key != null) cache?.putQuote(key, baseCurrency, result)
             result
         } catch (e: QuoteNetworkException) {
             if (allowCacheFallback && key != null) {
@@ -216,6 +95,189 @@ class QuoteService(
             }
             throw e
         }
+    }
+
+    private suspend fun fetchQuoteValue(
+        category: AssetCategory,
+        name: String,
+        symbol: String,
+        isin: String,
+        baseCurrency: String,
+    ): QuoteResult = when (category) {
+        AssetCategory.CRYPTO -> fetchCrypto(name, symbol, baseCurrency)
+        AssetCategory.ETF -> {
+            val resolved = QuoteEligibility.etfIsin(isin, symbol)
+                ?: throw QuoteException(QuoteEligibility.missingIdentifierMessage(category))
+            fetchEtf(resolved, baseCurrency)
+        }
+
+        AssetCategory.FUND -> {
+            val resolved = QuoteEligibility.fundIsin(symbol)
+                ?: throw QuoteException(QuoteEligibility.missingIdentifierMessage(category))
+            fetchFund(resolved, baseCurrency)
+        }
+
+        else -> throw QuoteException(QuoteEligibility.missingIdentifierMessage(category))
+    }
+
+    /**
+     * Fetches all crypto assets with one CoinGecko `simple/price` request after resolving ids.
+     * Each asset gets its own result so one unknown ticker does not discard the others.
+     */
+    suspend fun fetchCryptoQuotes(
+        assets: List<Asset>,
+        baseCurrency: String,
+        persistCache: Boolean = true,
+    ): Map<String, QuoteLookupResult> {
+        if (assets.isEmpty()) return emptyMap()
+        val results = mutableMapOf<String, QuoteLookupResult>()
+        data class Resolved(val asset: Asset, val query: String, val coinId: String, val key: String)
+        val resolved = mutableListOf<Resolved>()
+        for (asset in assets) {
+            val query = QuoteEligibility.symbolQuery(asset.symbol, asset.name)
+            if (query.isEmpty()) {
+                results[asset.id] = QuoteLookupResult.Failure(
+                    QuoteException(QuoteEligibility.missingIdentifierMessage(AssetCategory.CRYPTO)),
+                )
+                continue
+            }
+            try {
+                val coinId = resolveCoinId(query)
+                val key = QuoteEligibility.quoteKey(
+                    AssetCategory.CRYPTO,
+                    asset.name,
+                    asset.symbol,
+                    asset.isin,
+                ) ?: "CRYPTO:${query.uppercase(Locale.ROOT)}"
+                resolved += Resolved(asset, query, coinId, key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                results[asset.id] = QuoteLookupResult.Failure(e)
+            }
+        }
+        if (resolved.isEmpty()) return results
+
+        val vs = baseCurrency.lowercase(Locale.ROOT)
+        val ids = resolved.map { it.coinId }.distinct()
+        val url = "https://api.coingecko.com/api/v3/simple/price" +
+            "?ids=${ids.joinToString(",") { encode(it) }}" +
+            "&vs_currencies=$vs&include_last_updated_at=true"
+        val payload = try {
+            getJson(
+                url = url,
+                provider = "CoinGecko",
+                notFoundMessage = null,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            resolved.forEach { item -> results[item.asset.id] = QuoteLookupResult.Failure(e) }
+            return results
+        }
+        val root = payload as? JsonObject
+        if (root == null) {
+            val error = QuoteException("CoinGecko devolvió una respuesta no válida.")
+            resolved.forEach { item -> results[item.asset.id] = QuoteLookupResult.Failure(error) }
+            return results
+        }
+
+        val nowMs = now()
+        val updates = mutableListOf<QuoteUpdate>()
+        for (item in resolved) {
+            try {
+                val coin = root[item.coinId] as? JsonObject
+                    ?: throw QuoteException("CoinGecko no devolvió el precio de «${item.query}».")
+                val raw = coin[vs]?.let { (it as? JsonPrimitive)?.contentOrNull }
+                    ?: throw QuoteException(
+                        "CoinGecko no tiene precio en $baseCurrency para «${item.query}».",
+                    )
+                val price = normalizePrice(
+                    parseDecimal(raw, "CoinGecko devolvió un precio no válido para «${item.query}»."),
+                    "CoinGecko",
+                )
+                val timestamp = providerTimestampMs(
+                    listOf((coin["last_updated_at"] as? JsonPrimitive)?.contentOrNull),
+                    nowMs,
+                ) ?: nowMs
+                val quote = QuoteResult(
+                    price = price,
+                    source = "CoinGecko",
+                    nativePrice = price,
+                    nativeCurrency = baseCurrency,
+                    fetchedAt = timestamp,
+                )
+                if (item.asset.priceUpdatedAt > 0L && item.asset.currentPrice.signum() > 0) {
+                    checkPriceAnomaly(item.key, baseCurrency, item.asset.currentPrice, quote.price)
+                }
+                results[item.asset.id] = QuoteLookupResult.Success(quote)
+                updates += QuoteUpdate(item.asset, quote)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                results[item.asset.id] = QuoteLookupResult.Failure(
+                    e as? QuoteException
+                        ?: QuoteException("No se pudo actualizar el precio de «${item.query}»."),
+                )
+            }
+        }
+        if (persistCache && updates.isNotEmpty()) storeQuotes(updates, baseCurrency)
+        return results
+    }
+
+    /** Persists several fetched quotes in a single cache write. */
+    suspend fun storeQuotes(updates: List<QuoteUpdate>, baseCurrency: String) {
+        if (updates.isEmpty()) return
+        val entries = updates.mapNotNull { update ->
+            val key = QuoteEligibility.quoteKey(
+                update.asset.category,
+                update.asset.name,
+                update.asset.symbol,
+                update.asset.isin,
+            ) ?: return@mapNotNull null
+            cachedEntry(key, baseCurrency, update.quote)
+        }
+        if (entries.isNotEmpty()) cache?.putQuotes(entries)
+    }
+
+    private fun cachedEntry(quoteKey: String, baseCurrency: String, quote: QuoteResult) =
+        com.faro.finanzas.quotes.CachedQuote(
+            quoteKey = quoteKey,
+            baseCurrency = baseCurrency.uppercase(Locale.ROOT),
+            price = quote.price,
+            source = quote.source,
+            updatedAt = quote.fetchedAt,
+            nativePrice = quote.nativePrice,
+            nativeCurrency = quote.nativeCurrency.uppercase(Locale.ROOT),
+        )
+
+    private fun checkPriceAnomaly(
+        quoteKey: String,
+        baseCurrency: String,
+        previousPrice: BigDecimal,
+        newPrice: BigDecimal,
+    ) {
+        val candidateKey = "${quoteKey.uppercase(Locale.ROOT)}|${baseCurrency.uppercase(Locale.ROOT)}"
+        if (!QuoteEligibility.isAnomalousPriceChange(previousPrice, newPrice)) {
+            anomalousPriceCandidates.remove(candidateKey)
+            return
+        }
+        val pending = anomalousPriceCandidates[candidateKey]
+        if (pending != null && pricesClose(pending, newPrice)) {
+            anomalousPriceCandidates.remove(candidateKey)
+            return
+        }
+        anomalousPriceCandidates[candidateKey] = newPrice
+        throw QuoteException(
+            "El precio recibido parece anómalo respecto al último guardado. " +
+                "Vuelve a actualizar para confirmarlo.",
+        )
+    }
+
+    private fun pricesClose(first: BigDecimal, second: BigDecimal): Boolean {
+        if (first.signum() <= 0 || second.signum() <= 0) return false
+        val tolerance = first.abs().max(BigDecimal.ONE).multiply(BigDecimal("0.01"))
+        return first.subtract(second).abs() <= tolerance
     }
 
     // ---------------------------------------------------------------- Crypto
@@ -237,12 +299,16 @@ class QuoteService(
         val raw = coin[vs]?.let { (it as? JsonPrimitive)?.contentOrNull }
             ?: throw QuoteException("CoinGecko no tiene precio en $baseCurrency para «$query».")
         val price = normalizePrice(parseDecimal(raw, "CoinGecko devolvió un precio no válido para «$query»."), "CoinGecko")
+        val nowMs = now()
         return QuoteResult(
             price = price,
             source = "CoinGecko",
             nativePrice = price,
             nativeCurrency = baseCurrency,
-            fetchedAt = now(),
+            fetchedAt = providerTimestampMs(
+                listOf((coin["last_updated_at"] as? JsonPrimitive)?.contentOrNull),
+                nowMs,
+            ) ?: nowMs,
         )
     }
 
@@ -309,33 +375,38 @@ class QuoteService(
         } else {
             normalizePrice(convertCurrency(native, requestCurrency, baseCurrency), "justETF")
         }
+        val nowMs = now()
         return QuoteResult(
             price = converted,
             source = source,
             nativePrice = native,
             nativeCurrency = requestCurrency,
-            fetchedAt = now(),
+            fetchedAt = providerTimestampMs(
+                listOf(
+                    (latest?.get("datetime") as? JsonPrimitive)?.contentOrNull,
+                    (latest?.get("date") as? JsonPrimitive)?.contentOrNull,
+                    (latest?.get("timestamp") as? JsonPrimitive)?.contentOrNull,
+                    (root["datetime"] as? JsonPrimitive)?.contentOrNull,
+                    (root["timestamp"] as? JsonPrimitive)?.contentOrNull,
+                ),
+                nowMs,
+            ) ?: nowMs,
         )
     }
 
     // ---------------------------------------------------------------- Funds
 
     private suspend fun fetchFund(isin: String, baseCurrency: String): QuoteResult {
-        val searchUrl = "https://api.onvista.de/api/v1/instruments/search?searchValue=$isin"
-        val search = getJson(
-            url = searchUrl,
-            provider = "Onvista",
-            notFoundMessage = "No se encontró el fondo con ISIN $isin en Onvista.",
-        )
-        val list = (search as? JsonObject)?.get("list") as? JsonArray
-            ?: throw QuoteException("No se encontró el fondo con ISIN $isin en Onvista.")
-        val match = list.mapNotNull { it as? JsonObject }.firstOrNull { item ->
-            (item["isin"] as? JsonPrimitive)?.contentOrNull?.equals(isin, ignoreCase = true) == true
-        } ?: throw QuoteException("No se encontró el fondo con ISIN $isin en Onvista.")
-        val entityType = (match["entityType"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val entityValue = (match["entityValue"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        if (entityType.isBlank() || entityValue.isBlank()) {
-            throw QuoteException("Onvista no devolvió datos válidos para $isin.")
+        val normalizedIsin = isin.uppercase(Locale.ROOT)
+        val cachedEntity = fundEntityCache[normalizedIsin]
+            ?: cache?.getFundInstrumentId(normalizedIsin)?.also {
+                fundEntityCache[normalizedIsin] = it
+            }
+        val entity = cachedEntity?.let(::parseFundEntity) ?: searchFundEntity(isin)
+        val (entityType, entityValue) = entity
+        if (cachedEntity == null || cachedEntity != "${entity.first}|${entity.second}") {
+            fundEntityCache[normalizedIsin] = "${entity.first}|${entity.second}"
+            cache?.putFundInstrumentId(normalizedIsin, entity.first, entity.second)
         }
         val quoteUrl = "https://api.onvista.de/api/v1/instruments/" +
             "${encode(entityType)}/${encode(entityValue)}/quote"
@@ -364,13 +435,52 @@ class QuoteService(
         } else {
             normalizePrice(convertCurrency(native, nativeCurrency, baseCurrency), "Onvista")
         }
+        val nowMs = now()
         return QuoteResult(
             price = converted,
             source = source,
             nativePrice = native,
             nativeCurrency = nativeCurrency,
-            fetchedAt = now(),
+            fetchedAt = providerTimestampMs(
+                listOf(
+                    (root["datetime"] as? JsonPrimitive)?.contentOrNull,
+                    (root["timestamp"] as? JsonPrimitive)?.contentOrNull,
+                    (root["time"] as? JsonPrimitive)?.contentOrNull,
+                    (root["date"] as? JsonPrimitive)?.contentOrNull,
+                    (root["lastUpdated"] as? JsonPrimitive)?.contentOrNull,
+                ),
+                nowMs,
+            ) ?: nowMs,
         )
+    }
+
+    private fun parseFundEntity(raw: String): Pair<String, String>? {
+        val parts = raw.split('|', limit = 2)
+        if (parts.size != 2) return null
+        val entityType = parts[0].trim()
+        val entityValue = parts[1].trim()
+        if (entityType.isEmpty() || entityValue.isEmpty()) return null
+        return entityType to entityValue
+    }
+
+    private suspend fun searchFundEntity(isin: String): Pair<String, String> {
+        val searchUrl = "https://api.onvista.de/api/v1/instruments/search?searchValue=$isin"
+        val search = getJson(
+            url = searchUrl,
+            provider = "Onvista",
+            notFoundMessage = "No se encontró el fondo con ISIN $isin en Onvista.",
+        )
+        val list = (search as? JsonObject)?.get("list") as? JsonArray
+            ?: throw QuoteException("No se encontró el fondo con ISIN $isin en Onvista.")
+        val match = list.mapNotNull { it as? JsonObject }.firstOrNull { item ->
+            (item["isin"] as? JsonPrimitive)?.contentOrNull?.equals(isin, ignoreCase = true) == true
+        } ?: throw QuoteException("No se encontró el fondo con ISIN $isin en Onvista.")
+        val entityType = (match["entityType"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val entityValue = (match["entityValue"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        if (entityType.isBlank() || entityValue.isBlank()) {
+            throw QuoteException("Onvista no devolvió datos válidos para $isin.")
+        }
+        return entityType to entityValue
     }
 
     // ------------------------------------------------------------------- FX
@@ -434,40 +544,106 @@ class QuoteService(
         notFoundMessage: String? = null,
         referer: String? = null,
     ): JsonElement {
-        val bodyText = try {
-            transport.get(url, referer)
-        } catch (e: QuoteHttpException) {
-            when {
-                e.statusCode == 404 && notFoundMessage != null -> throw QuoteException(notFoundMessage)
-                e.statusCode == 429 -> throw QuoteException(
-                    "$provider ha limitado las consultas. Inténtalo de nuevo en unos minutos.",
-                )
-                e.statusCode in 500..599 -> throw QuoteException(
-                    "$provider no está disponible ahora mismo (error ${e.statusCode}).",
-                )
-                else -> throw QuoteException("$provider respondió con un error (código ${e.statusCode}).")
+        var attempt = 0
+        while (true) {
+            val bodyText = try {
+                transport.get(url, referer)
+            } catch (e: QuoteHttpException) {
+                val retryable = e.statusCode == 429 ||
+                    e.statusCode == 408 ||
+                    e.statusCode in 500..599
+                if (retryable && attempt < MAX_RETRIES) {
+                    val waitMs = retryWaitMs(attempt, e.retryAfterMs)
+                    if (waitMs != null) {
+                        retryDelay(waitMs)
+                        attempt++
+                        continue
+                    }
+                }
+                throw mapHttpError(e, provider, notFoundMessage)
+            } catch (e: IOException) {
+                if (attempt < MAX_RETRIES) {
+                    retryDelay(backoffMs(attempt))
+                    attempt++
+                    continue
+                }
+                throw QuoteNetworkException("No se pudo conectar con $provider. Comprueba tu conexión a internet.")
             }
-        } catch (e: IOException) {
-            throw QuoteNetworkException("No se pudo conectar con $provider. Comprueba tu conexión a internet.")
-        }
-        val element = try {
-            json.parseToJsonElement(bodyText)
-        } catch (e: Exception) {
-            throw QuoteException("$provider devolvió una respuesta no válida.")
-        }
-        val apiError = ((element as? JsonObject)?.get("ERROR") as? JsonPrimitive)?.contentOrNull
-        if (!apiError.isNullOrBlank()) {
-            // Onvista returns HTTP 200 with an ERROR body when rate limiting.
-            val message = if (apiError.contains("TOO_MANY", ignoreCase = true) ||
-                apiError.contains("RATE", ignoreCase = true)
-            ) {
-                "$provider ha limitado las consultas. Inténtalo de nuevo en unos minutos."
-            } else {
-                "$provider devolvió un error."
+
+            val element = try {
+                json.parseToJsonElement(bodyText)
+            } catch (e: Exception) {
+                throw QuoteException("$provider devolvió una respuesta no válida.")
             }
-            throw QuoteException(message)
+            val apiError = ((element as? JsonObject)?.get("ERROR") as? JsonPrimitive)?.contentOrNull
+            if (!apiError.isNullOrBlank()) {
+                // Onvista returns HTTP 200 with an ERROR body when rate limiting.
+                val rateLimited = apiError.contains("TOO_MANY", ignoreCase = true) ||
+                    apiError.contains("RATE", ignoreCase = true)
+                if (rateLimited && attempt < MAX_RETRIES) {
+                    retryDelay(backoffMs(attempt))
+                    attempt++
+                    continue
+                }
+                if (rateLimited) {
+                    throw QuoteException(
+                        "$provider ha limitado las consultas. Inténtalo de nuevo en unos minutos.",
+                    )
+                }
+                throw QuoteException("$provider devolvió un error.")
+            }
+            return element
         }
-        return element
+    }
+
+    private fun mapHttpError(
+        error: QuoteHttpException,
+        provider: String,
+        notFoundMessage: String?,
+    ): QuoteException = when {
+        error.statusCode == 404 && notFoundMessage != null -> QuoteException(notFoundMessage)
+        error.statusCode == 429 -> QuoteException(
+            "$provider ha limitado las consultas. Inténtalo de nuevo en unos minutos.",
+        )
+        error.statusCode in 500..599 -> QuoteException(
+            "$provider no está disponible ahora mismo (error ${error.statusCode}).",
+        )
+        else -> QuoteException("$provider respondió con un error (código ${error.statusCode}).")
+    }
+
+    private fun backoffMs(attempt: Int): Long =
+        (RETRY_BASE_DELAY_MS shl attempt.coerceAtMost(4))
+            .coerceAtMost(MAX_RETRY_WAIT_MS)
+
+    private fun retryWaitMs(attempt: Int, retryAfterMs: Long?): Long? {
+        val wait = maxOf(backoffMs(attempt), retryAfterMs?.coerceAtLeast(0L) ?: 0L)
+        return wait.takeIf { it <= MAX_RETRY_WAIT_MS }
+    }
+
+    private fun providerTimestampMs(values: List<String?>, nowMs: Long): Long? {
+        val maxAllowed = nowMs + MAX_FUTURE_TIMESTAMP_SKEW_MS
+        for (raw in values) {
+            val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val parsed = parseProviderTimestamp(value) ?: continue
+            if (parsed in MIN_PROVIDER_TIMESTAMP_MS..maxAllowed) return parsed
+        }
+        return null
+    }
+
+    private fun parseProviderTimestamp(value: String): Long? {
+        val numeric = value.toBigDecimalOrNull()
+        if (numeric != null) {
+            return when {
+                numeric >= BigDecimal("1000000000000") -> numeric.toLong()
+                numeric >= BigDecimal("1000000000") ->
+                    numeric.multiply(BigDecimal(1000)).toLong()
+                else -> null
+            }
+        }
+        val instant = runCatching { Instant.parse(value) }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
+            ?: return null
+        return instant.toEpochMilli()
     }
 
     private fun parseDecimal(raw: String, errorMessage: String): BigDecimal =
@@ -491,6 +667,11 @@ class QuoteService(
 
     companion object {
         private const val FX_CACHE_MS = 6 * 60 * 60 * 1000L
+        private const val MAX_RETRIES = 2
+        private const val RETRY_BASE_DELAY_MS = 350L
+        private const val MAX_RETRY_WAIT_MS = 10_000L
+        private const val MIN_PROVIDER_TIMESTAMP_MS = 946_684_800_000L
+        private const val MAX_FUTURE_TIMESTAMP_SKEW_MS = 10 * 60 * 1000L
 
         private val KNOWN_COIN_IDS = mapOf(
             "BTC" to "bitcoin",

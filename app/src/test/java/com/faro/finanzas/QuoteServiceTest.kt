@@ -3,16 +3,22 @@ package com.faro.finanzas
 import com.faro.finanzas.model.Asset
 import com.faro.finanzas.model.AssetCategory
 import com.faro.finanzas.model.Purchase
+import com.faro.finanzas.quotes.QuoteCacheStore
 import com.faro.finanzas.quotes.QuoteEligibility
 import com.faro.finanzas.quotes.QuoteException
 import com.faro.finanzas.quotes.QuoteHttpException
+import com.faro.finanzas.quotes.QuoteLookupResult
 import com.faro.finanzas.quotes.QuoteService
 import com.faro.finanzas.quotes.QuoteTransport
+import java.io.File
 import java.io.IOException
 import java.math.BigDecimal
+import java.nio.file.Files
+import java.time.Instant
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -462,6 +468,7 @@ class QuoteServiceTest {
     fun `provider HTTP and network failures map to Spanish messages`() {
         fun serviceFailing(error: Throwable) = QuoteService(
             FakeTransport { _, _ -> throw error },
+            retryDelay = {},
         ) { 1L }
 
         assertQuoteError("No se encontró ningún ETF/ETC con ISIN IE00B4L5Y983") {
@@ -516,6 +523,7 @@ class QuoteServiceTest {
         assertQuoteError("ha limitado las consultas") {
             QuoteService(
                 FakeTransport { _, _ -> """{"ERROR":"TOO_MANY_REQUESTS"}""" },
+                retryDelay = {},
             ).fetchDraftQuote(AssetCategory.FUND, "Fondo", "IE00B03HCZ61", "", "EUR")
         }
         assertQuoteError("Onvista devolvió un error") {
@@ -566,6 +574,225 @@ class QuoteServiceTest {
                 "IE00B4L5Y983",
                 "MXN",
             )
+        }
+    }
+
+    @Test
+    fun `batch crypto quotes share one request and cache all prices with provider timestamps`() {
+        val dir = Files.createTempDirectory("faro-batch-quotes").toFile()
+        try {
+            val store = QuoteCacheStore(File(dir, "quote_cache.json"))
+            val transport = FakeTransport { url, _ ->
+                assertEquals(
+                    "https://api.coingecko.com/api/v3/simple/price" +
+                        "?ids=bitcoin,ethereum&vs_currencies=eur&include_last_updated_at=true",
+                    url,
+                )
+                """{
+                    "bitcoin":{"eur":41000,"last_updated_at":1700000000},
+                    "ethereum":{"eur":2200,"last_updated_at":1700000010}
+                }"""
+            }
+            val service = QuoteService(transport, store) { 1_700_000_100_000L }
+            val btc = asset(AssetCategory.CRYPTO, name = "Bitcoin", symbol = "BTC").copy(id = "btc")
+            val eth = asset(AssetCategory.CRYPTO, name = "Ethereum", symbol = "ETH").copy(id = "eth")
+            val results = runBlocking { service.fetchCryptoQuotes(listOf(btc, eth), "EUR") }
+
+            assertEquals(1, transport.requests.size)
+            val btcQuote = (results["btc"] as QuoteLookupResult.Success).quote
+            val ethQuote = (results["eth"] as QuoteLookupResult.Success).quote
+            assertDecimalEquals("41000", btcQuote.price)
+            assertDecimalEquals("2200", ethQuote.price)
+            assertEquals(1_700_000_000_000L, btcQuote.fetchedAt)
+            assertEquals(1_700_000_010_000L, ethQuote.fetchedAt)
+            assertEquals(1_700_000_000_000L, store.getQuote("CRYPTO:BTC", "EUR")?.updatedAt)
+            assertEquals(1_700_000_010_000L, store.getQuote("CRYPTO:ETH", "EUR")?.updatedAt)
+
+            val reloaded = QuoteCacheStore(File(dir, "quote_cache.json"))
+            assertDecimalEquals("41000", reloaded.getQuote("CRYPTO:BTC", "EUR")!!.price)
+            assertDecimalEquals("2200", reloaded.getQuote("CRYPTO:ETH", "EUR")!!.price)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `fund instrument coordinates are cached and reused without searching again`() {
+        val dir = Files.createTempDirectory("faro-fund-cache").toFile()
+        try {
+            val file = File(dir, "quote_cache.json")
+            val transport = FakeTransport { url, _ ->
+                when (url) {
+                    "https://api.onvista.de/api/v1/instruments/search?searchValue=IE00B03HCZ61" ->
+                        """{"list":[{"isin":"IE00B03HCZ61","entityType":"FUND","entityValue":"12534153"}]}"""
+                    "https://api.onvista.de/api/v1/instruments/FUND/12534153/quote" ->
+                        """{"last":"60,7011","isoCurrency":"EUR"}"""
+                    else -> throw IllegalStateException("URL inesperada: $url")
+                }
+            }
+            val firstStore = QuoteCacheStore(file)
+            val firstService = QuoteService(transport, firstStore) { 100L }
+            val fund = asset(AssetCategory.FUND, name = "Vanguard", symbol = "IE00B03HCZ61")
+            val first = runBlocking { firstService.fetchAssetQuote(fund, "EUR") }
+            assertDecimalEquals("60.7011", first.price)
+            assertEquals("FUND|12534153", firstStore.getFundInstrumentId("ie00b03hcz61"))
+            assertEquals(2, transport.requests.size)
+
+            // A new service/store simulates an app restart: only the quote is requested.
+            val secondStore = QuoteCacheStore(file)
+            val secondService = QuoteService(transport, secondStore) { 200L }
+            val second = runBlocking { secondService.fetchAssetQuote(fund, "EUR") }
+            assertDecimalEquals("60.7011", second.price)
+            assertEquals(3, transport.requests.size)
+            assertEquals(1, transport.requests.count { it.first.contains("/search") })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `provider timestamps are used when plausible and ignored when invalid or future`() {
+        val now = Instant.parse("2025-02-01T00:00:00Z").toEpochMilli()
+        val etfTime = Instant.parse("2025-01-02T03:04:05Z").toEpochMilli()
+        val etfTransport = FakeTransport { _, _ ->
+            """{"latestQuote":{"raw":124.33,"datetime":"2025-01-02T03:04:05Z"}}"""
+        }
+        val etfService = QuoteService(etfTransport, retryDelay = {}) { now }
+        val etf = runBlocking {
+            etfService.fetchAssetQuote(
+                asset(AssetCategory.ETF, symbol = "VWCE", isin = "IE00B4L5Y983"),
+                "EUR",
+            )
+        }
+        assertEquals(etfTime, etf.fetchedAt)
+
+        val fundTime = Instant.parse("2025-01-03T04:05:06Z").toEpochMilli()
+        val fundTransport = FakeTransport { url, _ ->
+            if (url.contains("/search")) {
+                """{"list":[{"isin":"IE00B03HCZ61","entityType":"FUND","entityValue":"1"}]}"""
+            } else {
+                """{"last":60.7,"isoCurrency":"EUR","date":"2025-01-03T04:05:06Z"}"""
+            }
+        }
+        val fundService = QuoteService(fundTransport, retryDelay = {}) { now }
+        val fund = runBlocking {
+            fundService.fetchAssetQuote(asset(AssetCategory.FUND, symbol = "IE00B03HCZ61"), "EUR")
+        }
+        assertEquals(fundTime, fund.fetchedAt)
+
+        val futureTransport = FakeTransport { _, _ ->
+            """{"latestQuote":{"raw":10,"datetime":"2030-01-01T00:00:00Z"}}"""
+        }
+        val futureService = QuoteService(futureTransport, retryDelay = {}) { now }
+        val future = runBlocking {
+            futureService.fetchAssetQuote(
+                asset(AssetCategory.ETF, symbol = "VWCE", isin = "IE00B4L5Y983"),
+                "EUR",
+            )
+        }
+        assertEquals(now, future.fetchedAt)
+    }
+
+    @Test
+    fun `transient provider errors retry with backoff and respect Retry-After`() {
+        var calls = 0
+        val transport = FakeTransport { _, _ ->
+            calls++
+            if (calls <= 2) {
+                throw QuoteHttpException(429, retryAfterMs = 1_500L)
+            }
+            """{"bitcoin":{"eur":41000}}"""
+        }
+        val delays = mutableListOf<Long>()
+        val service = QuoteService(transport, retryDelay = { delays += it }) { 100L }
+        val result = runBlocking {
+            service.fetchDraftQuote(AssetCategory.CRYPTO, "Bitcoin", "BTC", "", "EUR")
+        }
+        assertDecimalEquals("41000", result.price)
+        assertEquals(3, calls)
+        assertEquals(listOf(1_500L, 1_500L), delays)
+
+        var serverCalls = 0
+        val serverTransport = FakeTransport { _, _ ->
+            serverCalls++
+            if (serverCalls <= 2) throw QuoteHttpException(503)
+            """{"bitcoin":{"eur":42000}}"""
+        }
+        val serverDelays = mutableListOf<Long>()
+        val serverService = QuoteService(serverTransport, retryDelay = { serverDelays += it }) { 100L }
+        runBlocking { serverService.fetchDraftQuote(AssetCategory.CRYPTO, "Bitcoin", "BTC", "", "EUR") }
+        assertEquals(3, serverCalls)
+        assertEquals(listOf(350L, 700L), serverDelays)
+    }
+
+    @Test
+    fun `long Retry-After is not retried and Onvista rate errors back off`() {
+        val tooLongTransport = FakeTransport { _, _ ->
+            throw QuoteHttpException(429, retryAfterMs = 60_000L)
+        }
+        val noDelays = mutableListOf<Long>()
+        val tooLongService = QuoteService(tooLongTransport, retryDelay = { noDelays += it }) { 1L }
+        assertQuoteError("ha limitado las consultas") {
+            tooLongService.fetchDraftQuote(AssetCategory.CRYPTO, "Bitcoin", "BTC", "", "EUR")
+        }
+        assertEquals(1, tooLongTransport.requests.size)
+        assertTrue(noDelays.isEmpty())
+
+        var calls = 0
+        val onvistaTransport = FakeTransport { url, _ ->
+            when {
+                calls++ == 0 -> """{"ERROR":"TOO_MANY_REQUESTS"}"""
+                url.contains("/search") ->
+                    """{"list":[{"isin":"IE00B03HCZ61","entityType":"FUND","entityValue":"1"}]}"""
+                else -> """{"last":60.7,"isoCurrency":"EUR"}"""
+            }
+        }
+        val delays = mutableListOf<Long>()
+        val onvistaService = QuoteService(onvistaTransport, retryDelay = { delays += it }) { 1L }
+        val quote = runBlocking {
+            onvistaService.fetchDraftQuote(
+                AssetCategory.FUND,
+                "Fondo",
+                "IE00B03HCZ61",
+                "",
+                "EUR",
+            )
+        }
+        assertDecimalEquals("60.7", quote.price)
+        assertEquals(listOf(350L), delays)
+        assertEquals(3, onvistaTransport.requests.size)
+    }
+
+    @Test
+    fun `anomalous price jump needs a second matching confirmation`() {
+        val dir = Files.createTempDirectory("faro-anomaly").toFile()
+        try {
+            val store = QuoteCacheStore(File(dir, "quote_cache.json"))
+            var providerPrice = "5000"
+            val transport = FakeTransport { _, _ -> """{"bitcoin":{"eur":$providerPrice}}""" }
+            val service = QuoteService(transport, store, retryDelay = {}) { 999L }
+            val current = asset(
+                AssetCategory.CRYPTO,
+                name = "Bitcoin",
+                symbol = "BTC",
+                price = "100",
+                updatedAt = 500L,
+            )
+
+            assertQuoteError("parece anómalo") { service.fetchAssetQuote(current, "EUR") }
+            assertNull(store.getQuote("CRYPTO:BTC", "EUR"))
+
+            val confirmed = runBlocking { service.fetchAssetQuote(current, "EUR") }
+            assertDecimalEquals("5000", confirmed.price)
+            assertNotNull(store.getQuote("CRYPTO:BTC", "EUR"))
+
+            providerPrice = "6000"
+            assertQuoteError("parece anómalo") { service.fetchAssetQuote(current, "EUR") }
+            assertTrue(QuoteEligibility.isAnomalousPriceChange(BigDecimal("100"), BigDecimal("0.1")))
+            assertFalse(QuoteEligibility.isAnomalousPriceChange(BigDecimal("100"), BigDecimal("150")))
+            assertFalse(QuoteEligibility.isAnomalousPriceChange(BigDecimal.ZERO, BigDecimal("5000")))
+        } finally {
+            dir.deleteRecursively()
         }
     }
 }

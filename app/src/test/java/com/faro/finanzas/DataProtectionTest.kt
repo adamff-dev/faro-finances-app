@@ -174,17 +174,32 @@ class VaultCryptoTest {
             meta.copy(salt = "%%%"),
             meta.copy(wrappedKey = ""),
             meta.copy(wrappedKey = ProtectionMetadataCodec.encodeBase64(ByteArray(4))),
+            meta.copy(biometricWrappedKey = ProtectionMetadataCodec.encodeBase64(ByteArray(4))),
         )
         invalid.forEach { bad -> assertVaultFormat { ProtectionMetadataCodec.validate(bad) } }
         assertVaultFormat { ProtectionMetadataCodec.decode("no es json") }
 
-        val bio = ProtectionMetadata(
+        // v2 can wrap the data key with the biometric key alongside the password wrap.
+        val withBiometric = meta.copy(
+            biometricWrappedKey = ProtectionMetadataCodec.encodeBase64(
+                VaultCrypto.randomBytes(48, random),
+            ),
+        )
+        assertEquals(withBiometric, ProtectionMetadataCodec.decode(ProtectionMetadataCodec.encode(withBiometric)))
+
+        // Legacy fingerprint-only metadata (v1) remains readable.
+        val legacyBio = ProtectionMetadata(
+            version = 1,
             method = ProtectionMethod.BIOMETRIC.name,
             iterations = 0,
             salt = "",
             wrappedKey = meta.wrappedKey,
         )
-        assertEquals(bio, ProtectionMetadataCodec.decode(ProtectionMetadataCodec.encode(bio)))
+        assertEquals(legacyBio, ProtectionMetadataCodec.decode(ProtectionMetadataCodec.encode(legacyBio)))
+
+        // New v2 metadata must always keep a password fallback.
+        val invalidBioV2 = meta.copy(method = ProtectionMethod.BIOMETRIC.name, iterations = 0, salt = "")
+        assertVaultFormat { ProtectionMetadataCodec.validate(invalidBioV2) }
     }
 }
 
@@ -410,5 +425,63 @@ class LocalDataProtectionTest {
 
         assertArrayEquals(plain, LocalFileCodec.encodeForWrite(plain, aad, protection = null))
         assertArrayEquals(plain, LocalFileCodec.decodeForRead(plain, aad, protection = null))
+    }
+
+    @Test
+    fun `portfolio writes schema version, batches mutations and recovers corrupt files`() = runBlocking {
+        val dir = newDir()
+        val main = File(dir, "portfolio.json")
+        val repo = PortfolioRepository(dir)
+        val first = encryptedAsset()
+        val second = first.copy(id = "a2", name = "Ethereum", symbol = "ETH")
+        repo.replaceAll(listOf(first, second))
+        assertTrue(main.readText().contains("\"schemaVersion\": 1"))
+
+        val updated = repo.mutateAssets(
+            mapOf(
+                first.id to { it.copy(name = "Bitcoin actualizado") },
+                second.id to { it.copy(currentPrice = BigDecimal("2200")) },
+            ),
+        )
+        assertEquals("Bitcoin actualizado", updated[first.id]?.name)
+        assertEquals(BigDecimal("2200"), updated[second.id]?.currentPrice)
+        val reloaded = PortfolioRepository(dir)
+        assertEquals("Bitcoin actualizado", reloaded.assets.value[0].name)
+        assertEquals(BigDecimal("2200"), reloaded.assets.value[1].currentPrice)
+
+        main.writeText("{archivo dañado")
+        val recovered = PortfolioRepository(dir)
+        assertEquals("Bitcoin actualizado", recovered.assets.value[0].name)
+        assertEquals(BigDecimal("2200"), recovered.assets.value[1].currentPrice)
+        assertTrue(File(dir, "portfolio.corrupt.bak").exists())
+    }
+
+    @Test
+    fun `portfolio without schema version remains readable`() = runBlocking {
+        val dir = newDir()
+        val main = File(dir, "portfolio.json")
+        val repo = PortfolioRepository(dir)
+        repo.replaceAll(listOf(encryptedAsset()))
+        val original = main.readText()
+        val stripped = original.replace(Regex("\"schemaVersion\"\\s*:\\s*1\\s*,?\\s*"), "")
+        assertFalse(stripped.contains("schemaVersion"))
+        main.writeText(stripped)
+        File(dir, "portfolio.json.bak").delete()
+
+        val loaded = PortfolioRepository(dir)
+        assertEquals(listOf(encryptedAsset()), loaded.assets.value)
+    }
+
+    @Test
+    fun `portfolio with unsupported schema version falls back safely`() = runBlocking {
+        val dir = newDir()
+        val main = File(dir, "portfolio.json")
+        val repo = PortfolioRepository(dir)
+        repo.replaceAll(listOf(encryptedAsset()))
+        main.writeText(main.readText().replace("\"schemaVersion\": 1", "\"schemaVersion\": 99"))
+        File(dir, "portfolio.json.bak").delete()
+
+        val loaded = PortfolioRepository(dir)
+        assertTrue(loaded.assets.value.isEmpty())
     }
 }

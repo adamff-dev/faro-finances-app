@@ -1,12 +1,12 @@
 package com.faro.finanzas.quotes
 
+import com.faro.finanzas.data.AtomicFiles
 import com.faro.finanzas.data.BigDecimalSerializer
 import com.faro.finanzas.data.LocalFileCodec
 import com.faro.finanzas.data.LocalFileProtection
 import com.faro.finanzas.data.VaultCrypto
 import com.faro.finanzas.model.Asset
 import java.io.File
-import java.io.FileOutputStream
 import java.math.BigDecimal
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -53,12 +53,15 @@ private data class QuoteCacheFile(
     val quotes: Map<String, CachedQuote> = emptyMap(),
     val fxRates: Map<String, CachedFxRates> = emptyMap(),
     val coinIds: Map<String, String> = emptyMap(),
+    /** Onvista instrument coordinates `ENTITYTYPE|entityValue` by normalized ISIN. */
+    val fundInstruments: Map<String, String> = emptyMap(),
 )
 
 private data class CacheSnapshot(
     val quotes: Map<String, CachedQuote> = emptyMap(),
     val fxRates: Map<String, CachedFxRates> = emptyMap(),
     val coinIds: Map<String, String> = emptyMap(),
+    val fundInstruments: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -129,6 +132,12 @@ class QuoteCacheStore(
                 quotes = cleanQuotes,
                 fxRates = cleanFx,
                 coinIds = decoded.coinIds.filterValues { it.isNotBlank() },
+                fundInstruments = decoded.fundInstruments.mapKeys { (key, _) ->
+                    key.uppercase(Locale.ROOT)
+                }.filter { (key, value) ->
+                    key.isNotBlank() && value.count { it == '|' } == 1 &&
+                        value.split('|').all { it.isNotBlank() }
+                },
             )
         } catch (e: Exception) {
             runCatching {
@@ -150,18 +159,24 @@ class QuoteCacheStore(
 
     fun getCoinId(query: String): String? = snapshot.coinIds[query.uppercase(Locale.ROOT)]
 
-    suspend fun putQuote(quoteKey: String, baseCurrency: String, quote: QuoteResult) = mutex.withLock {
-        if (protection?.isLocked == true) return@withLock
-        val entry = CachedQuote(
-            quoteKey = quoteKey,
-            baseCurrency = baseCurrency.uppercase(Locale.ROOT),
-            price = quote.price,
-            source = quote.source,
-            updatedAt = quote.fetchedAt,
-            nativePrice = quote.nativePrice,
-            nativeCurrency = quote.nativeCurrency.uppercase(Locale.ROOT),
-        )
-        val merged = (snapshot.quotes + (entry.compositeKey to entry))
+    fun getFundInstrumentId(isin: String): String? =
+        snapshot.fundInstruments[isin.uppercase(Locale.ROOT)]
+
+    suspend fun putQuote(quoteKey: String, baseCurrency: String, quote: QuoteResult) =
+        putQuotes(listOf(cachedEntry(quoteKey, baseCurrency, quote)))
+
+    /** Saves several quotes in one atomic disk write (used by batch refreshes). */
+    suspend fun putQuotes(entries: List<CachedQuote>) = mutex.withLock {
+        if (protection?.isLocked == true || entries.isEmpty()) return@withLock
+        val cleanEntries = entries.mapNotNull { entry ->
+            if (entry.price.signum() <= 0 || entry.baseCurrency.length != 3) return@mapNotNull null
+            entry.copy(
+                baseCurrency = entry.baseCurrency.uppercase(Locale.ROOT),
+                nativeCurrency = entry.nativeCurrency.uppercase(Locale.ROOT),
+            )
+        }
+        if (cleanEntries.isEmpty()) return@withLock
+        val merged = (snapshot.quotes + cleanEntries.associateBy { it.compositeKey })
             .entries
             .sortedByDescending { it.value.updatedAt }
             .take(maxQuotes.coerceAtLeast(1))
@@ -189,6 +204,33 @@ class QuoteCacheStore(
         updateSnapshot(snapshot.copy(coinIds = ids))
     }
 
+    suspend fun putFundInstrumentId(isin: String, entityType: String, entityValue: String) = mutex.withLock {
+        if (protection?.isLocked == true) return@withLock
+        val key = isin.uppercase(Locale.ROOT)
+        if (key.isBlank() || entityType.isBlank() || entityValue.isBlank()) {
+            return@withLock
+        }
+        if ('|' in entityType || '|' in entityValue) return@withLock
+        val value = "$entityType|$entityValue"
+        val next = (snapshot.fundInstruments + (key to value))
+            .entries
+            .toList()
+            .takeLast(MAX_FUND_INSTRUMENTS)
+            .associate { it.key to it.value }
+        updateSnapshot(snapshot.copy(fundInstruments = next))
+    }
+
+    private fun cachedEntry(quoteKey: String, baseCurrency: String, quote: QuoteResult) =
+        CachedQuote(
+            quoteKey = quoteKey,
+            baseCurrency = baseCurrency.uppercase(Locale.ROOT),
+            price = quote.price,
+            source = quote.source,
+            updatedAt = quote.fetchedAt,
+            nativePrice = quote.nativePrice,
+            nativeCurrency = quote.nativeCurrency.uppercase(Locale.ROOT),
+        )
+
     private suspend fun updateSnapshot(next: CacheSnapshot) {
         if (protection?.isLocked == true) return
         persist(next)
@@ -199,47 +241,55 @@ class QuoteCacheStore(
 
     /** Re-writes the current cache using the active protection (used on enable/unlock migration). */
     suspend fun rewriteForCurrentProtection() = mutex.withLock {
-        persist(snapshot)
+        persistStrict(snapshot)
     }
 
     /** Re-writes the current cache as readable JSON (used before disabling protection). */
     suspend fun rewritePlaintext() = mutex.withLock {
-        persist(snapshot, forcePlain = true)
+        persistStrict(snapshot, forcePlain = true)
     }
 
     private suspend fun persist(next: CacheSnapshot, forcePlain: Boolean = false) = withContext(Dispatchers.IO) {
         runCatching {
             if (protection?.isLocked == true && !forcePlain) return@runCatching
-            val dir = file.absoluteFile.parentFile
-            dir?.mkdirs()
-            val content = json.encodeToString(
-                QuoteCacheFile(
-                    quotes = next.quotes,
-                    fxRates = next.fxRates,
-                    coinIds = next.coinIds,
-                ),
-            )
-            val bytes = LocalFileCodec.encodeForWrite(
-                plainBytes = content.toByteArray(Charsets.UTF_8),
-                aad = aad,
-                protection = protection,
-                forcePlain = forcePlain,
-            )
-            val tmp = File(dir, "${file.name}.tmp")
-            FileOutputStream(tmp).use { output ->
-                output.write(bytes)
-                output.fd.sync()
-            }
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
-            }
+            writeSnapshot(next, forcePlain)
         }
+    }
+
+    /**
+     * Strict persistence for protection migration/removal: failures must propagate so
+     * the caller can roll back instead of reporting a change that did not reach disk.
+     */
+    private suspend fun persistStrict(next: CacheSnapshot, forcePlain: Boolean = false) =
+        withContext(Dispatchers.IO) {
+            if (protection?.isLocked == true && !forcePlain) {
+                throw IllegalStateException("Los datos están bloqueados.")
+            }
+            writeSnapshot(next, forcePlain)
+        }
+
+    private fun writeSnapshot(next: CacheSnapshot, forcePlain: Boolean) {
+        val content = json.encodeToString(
+            QuoteCacheFile(
+                quotes = next.quotes,
+                fxRates = next.fxRates,
+                coinIds = next.coinIds,
+                fundInstruments = next.fundInstruments,
+            ),
+        )
+        val bytes = LocalFileCodec.encodeForWrite(
+            plainBytes = content.toByteArray(Charsets.UTF_8),
+            aad = aad,
+            protection = protection,
+            forcePlain = forcePlain,
+        )
+        AtomicFiles.write(file, bytes)
     }
 
     companion object {
         const val MAX_QUOTE_ENTRIES = 200
         private const val MAX_COIN_IDS = 300
+        private const val MAX_FUND_INSTRUMENTS = 300
 
         fun cacheKey(quoteKey: String, baseCurrency: String): String =
             "${quoteKey.uppercase(Locale.ROOT)}|${baseCurrency.uppercase(Locale.ROOT)}"

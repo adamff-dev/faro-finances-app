@@ -29,12 +29,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -66,67 +69,7 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-
-internal fun shortCategoryLabel(category: AssetCategory): String = when (category) {
-    AssetCategory.FIAT -> "Fiat"
-    AssetCategory.DEPOSIT -> "Depósitos"
-    AssetCategory.ETF -> "ETF / ETC"
-    AssetCategory.CRYPTO -> "Cripto"
-    AssetCategory.FUND -> "Fondos"
-    AssetCategory.OTHER -> "Otros"
-}
-
-internal fun sanitizeDecimalTyping(input: String, maxLength: Int = 20): String =
-    input.filter { it.isDigit() || it == ',' || it == '.' }.take(maxLength)
-
-private data class FormQuoteState(
-    val key: String? = null,
-    val price: BigDecimal? = null,
-    val source: String = "",
-    val updatedAt: Long = 0L,
-    val nativePrice: BigDecimal? = null,
-    val nativeCurrency: String = "",
-    val loading: Boolean = false,
-    val error: String? = null,
-    val fromCache: Boolean = false,
-)
-
-private fun existingTickerForForm(existing: Asset?): String {
-    if (existing == null) return ""
-    if (existing.category == AssetCategory.ETF && existing.isin.isBlank()) {
-        val asIsin = IsinValidator.normalize(existing.symbol)
-        if (IsinValidator.isValid(asIsin)) return ""
-    }
-    return existing.symbol
-}
-
-private fun existingIsinForForm(existing: Asset?): String {
-    if (existing == null || existing.category != AssetCategory.ETF) return ""
-    val stored = IsinValidator.normalize(existing.isin)
-    if (IsinValidator.isValid(stored)) return stored
-    val fromSymbol = IsinValidator.normalize(existing.symbol)
-    return if (IsinValidator.isValid(fromSymbol)) fromSymbol else ""
-}
-
-@Composable
-private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        modifier = modifier,
-        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.3.sp),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
-private fun CurrencyTrailing(code: String) {
-    Text(
-        text = Currencies.byCode(code).symbol,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(end = 14.dp),
-    )
-}
+import com.faro.finanzas.R
 
 @Composable
 fun AssetFormScreen(
@@ -137,6 +80,7 @@ fun AssetFormScreen(
     onSave: (AssetDraft) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val key = existing?.id
     var name by rememberSaveable(key) { mutableStateOf(existing?.name ?: "") }
     var symbol by rememberSaveable(key) { mutableStateOf(existingTickerForForm(existing)) }
@@ -214,8 +158,8 @@ fun AssetFormScreen(
             ),
         )
     }
-    var quoteAttempt by remember(key) { mutableStateOf(0) }
-    var retryNonce by remember(key) { mutableStateOf(0) }
+    var quoteAttempt by remember(key) { mutableIntStateOf(0) }
+    var retryNonce by remember(key) { mutableIntStateOf(0) }
 
     LaunchedEffect(categoryName, currentQuoteKey, retryNonce) {
         val requestKey = currentQuoteKey
@@ -253,7 +197,7 @@ fun AssetFormScreen(
                 quoteState = base.copy(
                     key = requestKey,
                     loading = false,
-                    error = e.message ?: "No se pudo consultar la cotización.",
+                    error = e.message ?: context.getString(R.string.ui_no_se_pudo_consultar_la_cotizacion),
                 )
             }
         }
@@ -267,7 +211,7 @@ fun AssetFormScreen(
     val displayPrice = if (fetchedHasPrice) fetchedQuote?.price else existingFallback?.currentPrice
     val displaySource = when {
         fetchedHasPrice -> fetchedQuote?.source.orEmpty()
-        existingFallback != null -> existingFallback.priceSource.ifBlank { "Precio guardado (sin actualizar)" }
+        existingFallback != null -> existingFallback.priceSource.ifBlank { stringResource(R.string.ui_precio_guardado_sin_actualizar) }
         else -> ""
     }
     val displayUpdatedAt = if (fetchedHasPrice) {
@@ -282,26 +226,26 @@ fun AssetFormScreen(
     fun validateAndSave() {
         val trimmedName = name.trim()
         nameError = when {
-            trimmedName.isEmpty() -> "Escribe un nombre."
-            trimmedName.length > 80 -> "Máximo 80 caracteres."
+            trimmedName.isEmpty() -> context.getString(R.string.ui_escribe_un_nombre)
+            trimmedName.length > 80 -> context.getString(R.string.ui_maximo_80_caracteres)
             else -> null
         }
 
         isinError = if (category != AssetCategory.ETF) {
             null
         } else when {
-            normalizedIsin.isEmpty() && isNew -> "Introduce el ISIN del ETF/ETC."
+            normalizedIsin.isEmpty() && isNew -> context.getString(R.string.ui_introduce_el_isin_del_etf_etc)
             normalizedIsin.isEmpty() -> null
             !IsinValidator.isValid(normalizedIsin) ->
-                "ISIN no válido: revisa los 12 caracteres y el dígito de control."
+                context.getString(R.string.ui_isin_no_valido_revisa_los_12_caracteres_y_el_digito_de_c)
             else -> null
         }
         symbolError = when {
-            category == AssetCategory.FUND && normalizedSymbol.isEmpty() -> "Introduce el ISIN del fondo."
+            category == AssetCategory.FUND && normalizedSymbol.isEmpty() -> context.getString(R.string.ui_introduce_el_isin_del_fondo)
             category == AssetCategory.FUND && !IsinValidator.isValid(normalizedSymbol) ->
-                "ISIN no válido: revisa los 12 caracteres y el dígito de control."
+                context.getString(R.string.ui_isin_no_valido_revisa_los_12_caracteres_y_el_digito_de_c)
             category == AssetCategory.CRYPTO && normalizedSymbol.isEmpty() && isNew ->
-                "Introduce el ticker (por ejemplo, BTC)."
+                context.getString(R.string.ui_introduce_el_ticker_por_ejemplo_btc)
             else -> null
         }
 
@@ -309,9 +253,9 @@ fun AssetFormScreen(
         priceError = if (category != AssetCategory.OTHER) {
             null
         } else when {
-            manualPrice == null -> "Escribe un precio válido."
-            manualPrice.signum() < 0 -> "No puede ser negativo."
-            !DecimalInput.fitsLimits(manualPrice) -> "Máximo 12 enteros y 8 decimales."
+            manualPrice == null -> context.getString(R.string.ui_escribe_un_precio_valido)
+            manualPrice.signum() < 0 -> context.getString(R.string.ui_no_puede_ser_negativo)
+            !DecimalInput.fitsLimits(manualPrice) -> context.getString(R.string.ui_maximo_12_enteros_y_8_decimales)
             else -> null
         }
 
@@ -328,9 +272,9 @@ fun AssetFormScreen(
         if (isNew) {
             val quantity = DecimalInput.parse(quantityText)
             quantityError = when {
-                quantity == null -> "Escribe una cantidad válida."
-                quantity.signum() <= 0 -> "Debe ser mayor que cero."
-                !DecimalInput.fitsLimits(quantity) -> "Máximo 12 enteros y 8 decimales."
+                quantity == null -> context.getString(R.string.ui_escribe_una_cantidad_valida)
+                quantity.signum() <= 0 -> context.getString(R.string.ui_debe_ser_mayor_que_cero)
+                !DecimalInput.fitsLimits(quantity) -> context.getString(R.string.ui_maximo_12_enteros_y_8_decimales)
                 else -> null
             }
             val rawUnitPrice = if (unitPriceText.isBlank()) null else DecimalInput.parse(unitPriceText)
@@ -344,10 +288,10 @@ fun AssetFormScreen(
                 null
             } else when {
                 unitPrice == null && unitPriceText.isBlank() && onlinePriced ->
-                    "No hay cotización disponible; escribe el precio de compra o reintenta la consulta."
-                unitPrice == null -> "Escribe un precio de compra válido."
-                unitPrice.signum() < 0 -> "No puede ser negativo."
-                !DecimalInput.fitsLimits(unitPrice) -> "Máximo 12 enteros y 8 decimales."
+                    context.getString(R.string.ui_no_hay_cotizacion_disponible_escribe_el_precio_de_compra)
+                unitPrice == null -> context.getString(R.string.ui_escribe_un_precio_de_compra_valido)
+                unitPrice.signum() < 0 -> context.getString(R.string.ui_no_puede_ser_negativo)
+                !DecimalInput.fitsLimits(unitPrice) -> context.getString(R.string.ui_maximo_12_enteros_y_8_decimales)
                 else -> null
             }
             val fee = if (unitPriced) {
@@ -358,9 +302,9 @@ fun AssetFormScreen(
             feeError = if (!unitPriced) {
                 null
             } else when {
-                fee == null -> "Escribe una comisión válida."
-                fee.signum() < 0 -> "No puede ser negativa."
-                !DecimalInput.fitsLimits(fee) -> "Máximo 12 enteros y 8 decimales."
+                fee == null -> context.getString(R.string.ui_escribe_una_comision_valida)
+                fee.signum() < 0 -> context.getString(R.string.ui_no_puede_ser_negativa)
+                !DecimalInput.fitsLimits(fee) -> context.getString(R.string.ui_maximo_12_enteros_y_8_decimales)
                 else -> null
             }
             if (quantityError == null && unitPriceError == null && feeError == null &&
@@ -411,7 +355,7 @@ fun AssetFormScreen(
     ) {
         FaroTopBar(
             onBack = onBack,
-            title = if (isNew) "Nuevo activo" else "Editar activo",
+            title = if (isNew) stringResource(R.string.ui_nuevo_activo) else stringResource(R.string.ui_editar_activo),
         )
         Column(
             modifier = Modifier
@@ -421,7 +365,7 @@ fun AssetFormScreen(
         ) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = if (isNew) "Añade un activo" else "Edita el activo",
+                text = if (isNew) stringResource(R.string.ui_anade_un_activo) else stringResource(R.string.ui_edita_el_activo),
                 style = MaterialTheme.typography.displaySmall,
                 color = scheme.onBackground,
             )
@@ -429,24 +373,22 @@ fun AssetFormScreen(
             Text(
                 text = when {
                     isNew && onlinePriced -> when (category) {
-                        AssetCategory.ETF -> "Indica cuántas participaciones del ETF/ETC tienes y Faro consultará el precio online automáticamente."
-                        AssetCategory.FUND -> "Indica cuántas participaciones del fondo tienes y Faro consultará el valor liquidativo online."
-                        AssetCategory.CRYPTO -> "Indica qué cantidad de criptomonedas tienes y Faro consultará el precio online."
+                        AssetCategory.ETF -> stringResource(R.string.ui_indica_cuantas_participaciones_del_etf_etc_tienes_y_faro)
+                        AssetCategory.FUND -> stringResource(R.string.ui_indica_cuantas_participaciones_del_fondo_tienes_y_faro_c)
+                        AssetCategory.CRYPTO -> stringResource(R.string.ui_indica_que_cantidad_de_criptomonedas_tienes_y_faro_consu)
                         else -> ""
                     }
-                    isNew -> "Elige su clase y registra tu primera compra o aportación. " +
-                        "Podrás añadir más movimientos cuando quieras."
-                    onlinePriced -> "Actualiza los datos generales y las participaciones o cantidad. " +
-                        "El precio actual se obtiene automáticamente de la cotización online."
-                    unitPriced -> "Actualiza los datos generales y el precio actual para ver tu rentabilidad al día."
-                    else -> "Actualiza los datos generales del activo. Para cambiar el saldo, usa «Editar saldo» en su detalle."
+                    isNew -> stringResource(R.string.ui_form_new_asset_description)
+                    onlinePriced -> stringResource(R.string.ui_form_edit_asset_description_online)
+                    unitPriced -> stringResource(R.string.ui_actualiza_los_datos_generales_y_el_precio_actual_para_ve)
+                    else -> stringResource(R.string.ui_actualiza_los_datos_generales_del_activo_para_cambiar_el)
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(24.dp))
 
-            SectionLabel("CLASE DE ACTIVO")
+            SectionLabel(stringResource(R.string.ui_clase_de_activo))
             Spacer(Modifier.height(10.dp))
             val rows = AssetCategory.entries.chunked(3)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -485,7 +427,7 @@ fun AssetFormScreen(
                     name = it.take(80)
                     nameError = null
                 },
-                label = "Nombre",
+                label = stringResource(R.string.ui_nombre),
                 placeholder = CategoryCopy.namePlaceholder(category),
                 error = nameError,
                 keyboardOptions = KeyboardOptions(
@@ -526,9 +468,9 @@ fun AssetFormScreen(
                         isinText = IsinValidator.normalize(raw)
                         isinError = null
                     },
-                    label = "ISIN",
-                    placeholder = "IE00B4L5Y983",
-                    helper = "12 caracteres. Se usa para consultar la cotización online.",
+                    label = stringResource(R.string.ui_isin),
+                    placeholder = stringResource(R.string.ui_ie00b4l5y983),
+                    helper = stringResource(R.string.ui_12_caracteres_se_usa_para_consultar_la_cotizacion_online),
                     error = isinError,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Characters,
@@ -547,14 +489,14 @@ fun AssetFormScreen(
                     currencyCode = currencyCode,
                     loading = quoteLoadingForCurrent,
                     error = displayError,
-                    title = "Cotización online",
+                    title = stringResource(R.string.ui_cotizacion_online),
                     priceUnitLabel = CategoryCopy.priceUnitLabel(category),
                     nativePrice = displayNativePrice,
                     nativeCurrency = displayNativeCurrency,
                     note = when {
                         currentQuoteKey == null -> QuoteEligibility.missingIdentifierMessage(category)
                         fetchedQuote?.fromCache == true &&
-                            fetchedQuote?.error == null -> "Sin conexión: usando la última cotización guardada."
+                            fetchedQuote?.error == null -> stringResource(R.string.ui_sin_conexion_usando_la_ultima_cotizacion_guardada)
                         else -> null
                     },
                     onRefresh = if (currentQuoteKey != null) {
@@ -570,9 +512,9 @@ fun AssetFormScreen(
                         priceText = sanitizeDecimalTyping(it)
                         priceError = null
                     },
-                    label = "Precio actual",
+                    label = stringResource(R.string.ui_precio_actual),
                     placeholder = "0,00",
-                    helper = "Valor de una unidad hoy, en ${Currencies.byCode(currencyCode).code}.",
+                    helper = stringResource(R.string.ui_valor_de_una_unidad_hoy_en_currencies_bycode_currencycod, Currencies.byCode(currencyCode).code),
                     error = priceError,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
@@ -583,16 +525,15 @@ fun AssetFormScreen(
             } else {
                 InlineNotice(
                     icon = Icons.Rounded.Info,
-                    text = "El efectivo y los depósitos se valoran 1:1 en tu moneda principal " +
-                        "(${Currencies.byCode(currencyCode).code}). Solo necesitas indicar su saldo.",
+                    text = stringResource(R.string.ui_cash_deposit_notice, Currencies.byCode(currencyCode).code),
                 )
             }
 
             Spacer(Modifier.height(24.dp))
-            SectionLabel("ICONO")
+            SectionLabel(stringResource(R.string.ui_icono))
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Elige un icono para identificar el activo. El primero usa el icono de su clase.",
+                text = stringResource(R.string.ui_elige_un_icono_para_identificar_el_activo_el_primero_usa),
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
@@ -604,11 +545,11 @@ fun AssetFormScreen(
             )
             Spacer(Modifier.height(20.dp))
             FaroSwitchRow(
-                title = "Contabilizar en el total",
+                title = stringResource(R.string.ui_contabilizar_en_el_total),
                 subtitle = if (includeInTotals) {
-                    "Su valor suma en el total, la rentabilidad y la distribución de la cartera."
+                    stringResource(R.string.ui_su_valor_suma_en_el_total_la_rentabilidad_y_la_distribuc)
                 } else {
-                    "Se muestra en la lista, pero no suma en el total ni en la distribución."
+                    stringResource(R.string.ui_se_muestra_en_la_lista_pero_no_suma_en_el_total_ni_en_la)
                 },
                 checked = includeInTotals,
                 onCheckedChange = { includeInTotals = it },
@@ -617,7 +558,7 @@ fun AssetFormScreen(
 
             if (isNew) {
                 Spacer(Modifier.height(28.dp))
-                SectionLabel("PRIMERA ${if (unitPriced) "COMPRA" else "APORTACIÓN"}")
+                SectionLabel(if (unitPriced) stringResource(R.string.ui_primera_compra) else stringResource(R.string.ui_primera_aportacion))
                 Spacer(Modifier.height(12.dp))
                 FaroTextField(
                     value = quantityText,
@@ -647,12 +588,12 @@ fun AssetFormScreen(
                         helper = if (onlinePriced) {
                             val quotePrice = displayPrice?.takeIf { it.signum() > 0 }
                             if (quotePrice != null) {
-                                "Opcional. Si lo dejas vacío, se usa la cotización actual (${Formatters.price(quotePrice, currencyCode)})."
+                                stringResource(R.string.ui_opcional_si_lo_dejas_vacio_se_usa_la_cotizacion_actual_f, Formatters.price(quotePrice, currencyCode))
                             } else {
-                                "Opcional. Si lo dejas vacío, se usará la cotización online."
+                                stringResource(R.string.ui_opcional_si_lo_dejas_vacio_se_usara_la_cotizacion_online)
                             }
                         } else {
-                            "Se usa para calcular tu coste medio."
+                            stringResource(R.string.ui_se_usa_para_calcular_tu_coste_medio)
                         },
                         error = unitPriceError,
                         keyboardOptions = KeyboardOptions(
@@ -668,7 +609,7 @@ fun AssetFormScreen(
                             feeText = sanitizeDecimalTyping(it)
                             feeError = null
                         },
-                        label = "Comisión (opcional)",
+                        label = stringResource(R.string.ui_comision_opcional),
                         placeholder = "0,00",
                         error = feeError,
                         keyboardOptions = KeyboardOptions(
@@ -680,7 +621,7 @@ fun AssetFormScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 FaroDateField(
-                    label = "Fecha de ${CategoryCopy.purchaseWord(category)}",
+                    label = stringResource(R.string.ui_fecha_de_categorycopy_purchaseword_category, CategoryCopy.purchaseWord(category)),
                     value = Formatters.formatDate(initialDateIso),
                     onClick = {
                         datePickerSeed = runCatching { LocalDate.parse(initialDateIso) }.getOrDefault(LocalDate.now())
@@ -691,25 +632,24 @@ fun AssetFormScreen(
                 FaroTextField(
                     value = initialNote,
                     onValueChange = { initialNote = it.take(120) },
-                    label = "Nota (opcional)",
-                    placeholder = "Ej.: compra mensual, promoción…",
+                    label = stringResource(R.string.ui_nota_opcional),
+                    placeholder = stringResource(R.string.ui_ej_compra_mensual_promocion),
                     singleLine = true,
                 )
             } else {
                 Spacer(Modifier.height(22.dp))
                 InlineNotice(
                     icon = Icons.Rounded.Info,
-                    text = "Las ${if (unitPriced) "compras" else "aportaciones"} ya registradas no se " +
-                        "modifican desde aquí. Puedes añadirlas, editarlas o eliminarlas desde el detalle del activo.",
+                    text = stringResource(if (unitPriced) R.string.ui_form_existing_purchases_notice else R.string.ui_form_existing_contributions_notice),
                 )
             }
 
             Spacer(Modifier.height(28.dp))
             FaroPrimaryButton(
                 text = when {
-                    quoteLoadingForCurrent -> "Consultando cotización…"
-                    isNew -> "Guardar activo"
-                    else -> "Guardar cambios"
+                    quoteLoadingForCurrent -> stringResource(R.string.ui_consultando_cotizacion)
+                    isNew -> stringResource(R.string.ui_guardar_activo)
+                    else -> stringResource(R.string.ui_guardar_cambios)
                 },
                 onClick = { validateAndSave() },
                 enabled = !quoteLoadingForCurrent,
@@ -730,105 +670,5 @@ fun AssetFormScreen(
                 showDatePicker = false
             },
         )
-    }
-}
-
-@Composable
-private fun AssetIconPickerGrid(
-    category: AssetCategory,
-    selectedKey: String,
-    onSelect: (String) -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val choices = listOf(AssetIconOption(AssetIcons.DEFAULT_KEY, "Por defecto")) + AssetIcons.options
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        choices.chunked(5).forEach { rowOptions ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                rowOptions.forEach { option ->
-                    val selected = option.key == selectedKey
-                    val icon = assetIconVector(option.key) ?: category.icon
-                    Surface(
-                        onClick = { onSelect(option.key) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) scheme.primaryContainer else scheme.surface,
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) scheme.primary else scheme.outlineVariant,
-                        ),
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = option.label,
-                                tint = if (selected) scheme.primary else category.tint(),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                }
-                repeat(5 - rowOptions.size) {
-                    Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-        Text(
-            text = if (selectedKey.isEmpty()) {
-                "Icono por defecto (${shortCategoryLabel(category)})"
-            } else {
-                "Icono: ${AssetIcons.label(selectedKey) ?: "Personalizado"}"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun CategoryOptionTile(
-    category: AssetCategory,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val tint = category.tint()
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = if (selected) scheme.primaryContainer else scheme.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) scheme.primary else scheme.outlineVariant,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 13.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = category.icon,
-                contentDescription = null,
-                tint = if (selected) scheme.primary else tint,
-                modifier = Modifier.size(22.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = shortCategoryLabel(category),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-            )
-        }
     }
 }

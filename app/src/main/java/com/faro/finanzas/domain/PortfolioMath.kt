@@ -74,8 +74,20 @@ object PortfolioMath {
         return clean(unrealizedPnl(asset).divide(cost, PERCENT_SCALE, RoundingMode.HALF_UP) * BigDecimal(100))
     }
 
+    /** Online-priced asset still waiting for its first quote (no value yet). */
+    fun isPendingQuote(asset: Asset): Boolean =
+        asset.category.isOnlinePriced && asset.currentPrice.signum() <= 0
+
+    /** Assets that contribute to totals and allocation. */
+    fun includedInTotals(assets: List<Asset>): List<Asset> =
+        assets.filter { it.includeInTotals && !isPendingQuote(it) }
+
+    /** Assets excluded from totals (pending online quotes or explicitly excluded). */
+    fun excludedFromTotals(assets: List<Asset>): List<Asset> =
+        assets.filter { !it.includeInTotals || isPendingQuote(it) }
+
     fun summary(assets: List<Asset>): PortfolioSummary {
-        val included = assets.filter { it.includeInTotals }
+        val included = includedInTotals(assets)
         val totalValue = clean(included.fold(ZERO) { acc, asset -> acc + currentValue(asset) })
         val totalCost = clean(included.fold(ZERO) { acc, asset -> acc + totalCost(asset) })
         val pnl = clean(totalValue - totalCost)
@@ -133,7 +145,7 @@ object PortfolioMath {
     }
 
     fun allocation(assets: List<Asset>): List<CategoryAllocation> {
-        val included = assets.filter { it.includeInTotals }
+        val included = includedInTotals(assets)
         val total = included.fold(ZERO) { acc, asset -> acc + currentValue(asset) }
         if (total.signum() <= 0) return emptyList()
         return AssetCategory.entries
@@ -154,7 +166,7 @@ object PortfolioMath {
 
     /** Splits the value of a category (or any asset list) between its individual assets. */
     fun assetAllocation(assets: List<Asset>): List<AssetAllocation> {
-        val included = assets.filter { it.includeInTotals }
+        val included = includedInTotals(assets)
         val total = included.fold(ZERO) { acc, asset -> acc + currentValue(asset) }
         if (total.signum() <= 0) return emptyList()
         return included

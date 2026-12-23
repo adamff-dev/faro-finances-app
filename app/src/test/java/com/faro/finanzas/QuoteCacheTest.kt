@@ -279,7 +279,7 @@ class QuoteCacheTest {
         assertNotNull(store.getQuote("CRYPTO:BTC", "EUR"))
 
         val offlineTransport = RecordingTransport { throw IOException("sin red") }
-        val offlineService = QuoteService(offlineTransport, store) { 2_000_000L }
+        val offlineService = QuoteService(offlineTransport, store, retryDelay = {}) { 2_000_000L }
         val fallback = offlineService.fetchDraftQuote(
             AssetCategory.CRYPTO,
             "Bitcoin",
@@ -292,7 +292,7 @@ class QuoteCacheTest {
         assertEquals("CoinGecko", fallback.source)
         assertEquals(1_000_000L, fallback.fetchedAt)
         assertTrue(fallback.fromCache)
-        assertEquals(1, offlineTransport.requests.size)
+        assertEquals(3, offlineTransport.requests.size)
 
         try {
             offlineService.fetchDraftQuote(AssetCategory.CRYPTO, "Bitcoin", "BTC", "", "EUR")
@@ -325,6 +325,33 @@ class QuoteCacheTest {
     }
 
     @Test
+    fun `batch quote writes persist together and merge with existing entries`() = runBlocking {
+        val file = newCacheFile()
+        val store = QuoteCacheStore(file)
+        store.putQuote(
+            "CRYPTO:BTC",
+            "EUR",
+            QuoteResult(
+                price = bd("100"),
+                source = "CoinGecko",
+                nativePrice = bd("100"),
+                nativeCurrency = "EUR",
+                fetchedAt = 10L,
+            ),
+        )
+        store.putQuotes(
+            listOf(
+                cached("CRYPTO:ETH", price = "200", updatedAt = 20L, source = "CoinGecko"),
+                cached("CRYPTO:BTC", price = "150", updatedAt = 30L, source = "CoinGecko"),
+            ),
+        )
+        assertEquals(2, store.quotes.value.size)
+        val reloaded = QuoteCacheStore(file)
+        assertEquals(bd("150"), reloaded.getQuote("CRYPTO:BTC", "EUR")?.price)
+        assertEquals(bd("200"), reloaded.getQuote("CRYPTO:ETH", "EUR")?.price)
+    }
+
+    @Test
     fun `persisted FX rates work offline and expire after the cache window`() = runBlocking {
         val store = QuoteCacheStore(newCacheFile())
         val onlineTransport = RecordingTransport { url ->
@@ -340,7 +367,7 @@ class QuoteCacheTest {
         assertEquals(0, bd("1.1").compareTo(offlineService.exchangeRate("EUR", "USD")))
         assertTrue(offlineTransport.requests.isEmpty())
 
-        val expiredService = QuoteService(offlineTransport, store) {
+        val expiredService = QuoteService(offlineTransport, store, retryDelay = {}) {
             start + 6 * 60 * 60 * 1000L + 1L
         }
         try {
@@ -349,6 +376,6 @@ class QuoteCacheTest {
         } catch (e: QuoteNetworkException) {
             assertTrue(e.message.orEmpty().contains("servicio de divisas"))
         }
-        assertEquals(1, offlineTransport.requests.size)
+        assertEquals(3, offlineTransport.requests.size)
     }
 }

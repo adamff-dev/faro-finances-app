@@ -1,5 +1,6 @@
 package com.faro.finanzas.ui.components
 
+import android.annotation.SuppressLint
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -64,6 +65,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -81,6 +84,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
+import com.faro.finanzas.R
+import com.faro.finanzas.ui.categoryLabel
 
 @Composable
 fun FaroCard(
@@ -306,7 +311,7 @@ fun FaroTopBar(
     ) {
         CircleIconButton(
             icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = "Volver",
+            contentDescription = stringResource(R.string.action_back),
             onClick = onBack,
         )
         if (title != null) {
@@ -438,7 +443,7 @@ fun FaroPasswordField(
             IconButton(onClick = { visible = !visible }) {
                 Icon(
                     imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = if (visible) "Ocultar contraseña" else "Mostrar contraseña",
+                    contentDescription = if (visible) stringResource(R.string.ui_ocultar_contrasena) else stringResource(R.string.ui_mostrar_contrasena),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -451,11 +456,12 @@ fun CategoryBadge(
     category: AssetCategory,
     modifier: Modifier = Modifier,
     tintOverride: Color? = null,
-    label: String = category.label,
+    label: String? = null,
     background: Color? = null,
     icon: ImageVector = category.icon,
 ) {
     val tint = tintOverride ?: category.tint()
+    val resolvedLabel = label ?: categoryLabel(category)
     Surface(
         modifier = modifier,
         shape = CircleShape,
@@ -473,7 +479,7 @@ fun CategoryBadge(
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = label,
+                text = resolvedLabel,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = tint,
                 maxLines = 1,
@@ -613,9 +619,10 @@ fun ConfirmDialog(
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    dismissLabel: String = "Cancelar",
+    dismissLabel: String? = null,
     destructive: Boolean = false,
 ) {
+    val resolvedDismissLabel = dismissLabel ?: stringResource(R.string.action_cancel)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -646,7 +653,7 @@ fun ConfirmDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(
-                    text = dismissLabel,
+                    text = resolvedDismissLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -696,7 +703,7 @@ fun FaroDialog(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Cerrar",
+                                contentDescription = stringResource(R.string.action_close),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -710,6 +717,7 @@ fun FaroDialog(
     }
 }
 
+@SuppressLint("AppBundleLocaleChanges")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FaroDatePickerDialog(
@@ -742,12 +750,12 @@ fun FaroDatePickerDialog(
                         }
                     },
                 ) {
-                    Text("Aceptar", style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+                    Text(stringResource(R.string.action_accept), style = MaterialTheme.typography.labelLarge, color = scheme.primary)
                 }
             },
             dismissButton = {
                 TextButton(onClick = onDismiss) {
-                    Text("Cancelar", style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
+                    Text(stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant)
                 }
             },
         ) {
@@ -758,7 +766,7 @@ fun FaroDatePickerDialog(
                     state = state,
                     title = {
                         Text(
-                            text = "Selecciona una fecha",
+                            text = stringResource(R.string.ui_selecciona_una_fecha),
                             modifier = Modifier.padding(start = 24.dp, top = 16.dp, end = 12.dp),
                             style = MaterialTheme.typography.titleMedium,
                             color = scheme.onSurface,
@@ -854,14 +862,14 @@ fun PasswordPromptDialog(
             FaroPasswordField(
                 value = password,
                 onValueChange = { password = it },
-                label = "Contraseña",
+                label = stringResource(R.string.label_password),
                 error = error,
                 enabled = !busy,
             )
             Spacer(Modifier.size(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FaroSecondaryButton(
-                    text = "Cancelar",
+                    text = stringResource(R.string.action_cancel),
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                     enabled = !busy,
@@ -886,9 +894,10 @@ fun PasswordCreateDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
     warning: String? = null,
-    helper: String = "Mínimo 8 caracteres.",
+    helper: String? = null,
     minLength: Int = 8,
 ) {
+    val context = LocalContext.current
     var password by remember { mutableStateOf("") }
     var repeat by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -904,8 +913,8 @@ fun PasswordCreateDialog(
                     password = it
                     error = null
                 },
-                label = "Contraseña",
-                helper = helper,
+                label = stringResource(R.string.label_password),
+                helper = helper ?: stringResource(R.string.ui_minimo_8_caracteres),
             )
             Spacer(Modifier.size(12.dp))
             FaroPasswordField(
@@ -914,7 +923,7 @@ fun PasswordCreateDialog(
                     repeat = it
                     error = null
                 },
-                label = "Repite la contraseña",
+                label = stringResource(R.string.ui_repite_la_contrasena),
                 error = error,
             )
             if (warning != null) {
@@ -929,7 +938,7 @@ fun PasswordCreateDialog(
             Spacer(Modifier.size(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FaroSecondaryButton(
-                    text = "Cancelar",
+                    text = stringResource(R.string.action_cancel),
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                 )
@@ -937,8 +946,9 @@ fun PasswordCreateDialog(
                     text = confirmLabel,
                     onClick = {
                         error = when {
-                            password.length < minLength -> "Usa al menos $minLength caracteres."
-                            password != repeat -> "Las contraseñas no coinciden."
+                            password.length < minLength ->
+                                context.getString(R.string.ui_usa_al_menos_minlength_caracteres, minLength)
+                            password != repeat -> context.getString(R.string.ui_las_contrasenas_no_coinciden)
                             else -> null
                         }
                         if (error == null) onConfirm(password)

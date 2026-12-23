@@ -28,6 +28,10 @@ enum class AssetCategory(val label: String) {
     /** Fiat and deposits are stored as 1:1 balances without a separate unit price. */
     val isUnitPriced: Boolean
         get() = this != FIAT && this != DEPOSIT
+
+    /** Categories whose price can be fetched from an online provider. */
+    val isOnlinePriced: Boolean
+        get() = this == ETF || this == CRYPTO || this == FUND
 }
 
 @Serializable

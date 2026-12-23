@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import androidx.core.content.edit
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -24,7 +25,7 @@ class SecureSecretStore(context: Context) {
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             val ciphertext = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
             val payload = cipher.iv + ciphertext
-            prefs.edit().putString(KEY_DRIVE_PASSWORD, Base64.encodeToString(payload, Base64.NO_WRAP)).apply()
+            prefs.edit { putString(KEY_DRIVE_PASSWORD, Base64.encodeToString(payload, Base64.NO_WRAP)) }
             true
         } catch (e: Exception) {
             Log.e(TAG, "No se pudo guardar la contraseña de copias", e)
@@ -49,7 +50,7 @@ class SecureSecretStore(context: Context) {
     }
 
     fun clearDrivePassword() {
-        prefs.edit().remove(KEY_DRIVE_PASSWORD).apply()
+        prefs.edit { remove(KEY_DRIVE_PASSWORD) }
     }
 
     private fun existingKey(): SecretKey? {

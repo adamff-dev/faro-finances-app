@@ -27,7 +27,7 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
     <td align="center"><img src="docs/screenshots/detalle-activo.png" width="260" alt="Detalle de un ETF con cotización online" /><br /><sub>Detalle con cotización online</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/cartera-activos.png" width="260" alt="Lista de activos y filtros" /><br /><sub>Activos y filtros</sub></td>
+    <td align="center"><img src="docs/screenshots/cartera-activos.png" width="260" alt="Buscador, filtros y lista de activos" /><br /><sub>Buscador, filtros y activos</sub></td>
     <td align="center"><img src="docs/screenshots/nuevo-activo.png" width="260" alt="Alta de ETF con cotización automática por ISIN" /><br /><sub>Alta con cotización automática</sub></td>
     <td align="center"><img src="docs/screenshots/cartera-sin-conexion.png" width="260" alt="Cartera sin conexión con los últimos precios guardados" /><br /><sub>Sin conexión · precios en caché</sub></td>
   </tr>
@@ -46,6 +46,10 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 - Valor total, capital invertido, resultado latente y rentabilidad porcentual.
 - Distribución por clase de activo con importes y porcentajes. Al filtrar por una clase concreta,
   la tarjeta muestra la distribución por cada activo de esa clase.
+- **Buscador de activos** por nombre, ticker, ISIN o clase, sin distinguir mayúsculas ni tildes.
+  Combina con los filtros de clase, oculta la distribución mientras buscas y, si no hay
+  coincidencias, ofrece «Borrar búsqueda».
+- Botón **Añadir activo** siempre arriba del todo, bajo la cabecera de la cartera.
 - Reordenación manual de los activos con flechas, persistente entre aperturas.
 - Icono personalizable por activo (o el icono de su clase por defecto) y opción de excluir
   activos individualmente del valor total y de la distribución.
@@ -56,7 +60,7 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
   manual, aviso claro de modo sin conexión con los últimos precios guardados, avisos de activos
   pendientes o con error y botón para actualizar todas.
 - Los valores guardados se muestran al instante al abrir la app; si hay conexión, las cotizaciones
-  con más de un minuto se renuevan en segundo plano a los pocos segundos.
+  con más de **5 minutos** se renuevan en segundo plano a los pocos segundos.
 - Los activos aún sin cotización aparecen como «Sin cotización», no suman al valor total y no
   muestran una pérdida ficticia del −100 %.
 - Ficha de cada activo con precio actual, precio medio, comisiones, historial de compras,
@@ -101,15 +105,30 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 - Sin cuentas, claves de API ni servidor propio. Son servicios públicos gratuitos (justETF y
   Onvista no son API oficiales con compromiso de servicio): si limitan las consultas o fallan,
   Faro muestra el error en español y conserva el último precio guardado.
+- **Reintentos y protección frente a límites:** las consultas reintentan hasta dos veces con espera
+  creciente (350 ms, 700 ms, …, máximo 10 s) ante fallos de red, HTTP 408/429/5xx y respuestas de
+  Onvista con error de límite de peticiones. Si el proveedor envía `Retry-After`, se respeta
+  siempre que no supere ese máximo.
+- **Variaciones anómalas:** si al actualizar un activo existente el precio nuevo supera 20 veces el
+  último guardado o cae por debajo de 1/20, Faro no lo aplica a la primera: avisa de que el precio
+  parece anómalo y solo lo acepta si una segunda actualización devuelve un valor coherente (con
+  una tolerancia del 1 %). Así se evita guardar un dato erróneo del proveedor.
 - **Caché local de cotizaciones:** los últimos precios por activo y moneda base, los tipos de
-  cambio y los identificadores de CoinGecko se guardan en `quote_cache.json` con escritura
-  atómica. Al abrir Faro se cargan al instante, por lo que el valor total aparece sin esperar a la
-  red. Si un activo guardado estaba pendiente, se hidrata con la última cotización en caché.
+  cambio, los identificadores de CoinGecko y las coordenadas de instrumento de Onvista se guardan
+  en `quote_cache.json` con escritura atómica. Al abrir Faro se cargan al instante, por lo que el
+  valor total aparece sin esperar a la red. Si un activo guardado estaba pendiente, se hidrata con
+  la última cotización en caché. Si el archivo se daña, se aparta una copia y Faro sigue
+  funcionando sin caché.
 - **Carga instantánea y actualización en segundo plano:** al volver a la app se pintan primero los
-  valores guardados y, si las cotizaciones tienen más de **1 minuto**, se lanzan en paralelo a los
-  **1,5 segundos** sin bloquear la interfaz. Se puede desactivar con «Actualizar al abrir la app»
-  en Ajustes. También hay actualización manual de toda la cartera y de cada activo. Al cambiar la
-  moneda base se actualizan todas las cotizaciones.
+  valores guardados y, si las cotizaciones tienen más de **5 minutos**, se lanzan en segundo plano
+  a los **1,5 segundos** sin bloquear la interfaz. Se puede desactivar con «Actualizar al abrir
+  la app» en Ajustes. También hay actualización manual de toda la cartera y de cada activo. Al
+  cambiar la moneda base se actualizan todas las cotizaciones.
+- **Actualización por lotes:** las criptomonedas se consultan juntas en una sola petición a
+  CoinGecko; el resto de activos se reparten con un máximo de 4 peticiones concurrentes. Las
+  cotizaciones obtenidas se guardan en una única escritura atómica de la caché y la cartera se
+  actualiza en otro único guardado. La fecha de la cotización usa la marca del proveedor cuando es
+  válida y, si no, la hora local; la fuente (`priceSource`) acompaña siempre al precio.
 - **Modo sin conexión:** Faro detecta la pérdida de red y no lanza consultas que fallarían. Muestra
   los últimos precios guardados sin marcar errores por activo y la tarjeta de cotizaciones indica
   «Sin conexión · últimos precios guardados» con su hora. Al recuperar internet se actualizan
@@ -128,7 +147,12 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 - Las copias incluyen el ISIN, los metadatos de la última cotización (`priceUpdatedAt` y
   `priceSource`), el icono personalizado, la exclusión del total y el orden manual; son campos
   opcionales, así que las copias antiguas siguen siendo compatibles.
-- Las copias en claro piden confirmación antes de reemplazar los activos.
+- **Importación segura:** las copias cifradas piden la contraseña antes de descifrarse; después,
+  tanto las copias en archivo como las de Drive muestran una confirmación con el número de activos
+  de la copia y de la cartera actual antes de sustituirla.
+- **Deshacer la última importación:** tras importar o restaurar aparece un aviso con la acción
+  **Deshacer** que restaura la cartera anterior y su moneda base. El deshacer está disponible
+  mientras la app sigue desbloqueada; al bloquear se descarta.
 - Nombres de archivo con fecha: `faro-copia-YYYYMMDD-HHmm.json` y
   `faro-copia-cifrada-YYYYMMDD-HHmm.json`.
 
@@ -140,6 +164,8 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 - Copia automática diaria con WorkManager (solo con conexión), aunque no se abra la app.
 - Cifrado opcional de la copia de Drive; la contraseña se guarda protegida con el Android Keystore
   para que la copia automática funcione sin pedirla cada día.
+- La restauración pide contraseña si la copia de Drive está cifrada, muestra la confirmación antes
+  de reemplazar la cartera y permite **Deshacer** desde el aviso posterior igual que con archivos.
 - Estado de la última copia, avisos de reconexión y errores en español.
 
 > Para que Google Drive funcione hay que crear una vez un cliente OAuth de Android en Google Cloud.
@@ -147,19 +173,33 @@ Datos de ejemplo con cotizaciones reales del momento de la captura.
 
 ### Protección de datos
 
-- **Bloqueo con contraseña o huella:** Faro pide la contraseña (o la huella, en Android 9 o
-  superior con biometría fuerte) al abrirse y al volver desde segundo plano. Sin desbloquear no se
-  muestran la cartera ni los precios guardados.
+- **Contraseña obligatoria, huella opcional:** Faro pide la contraseña al abrirse y al volver desde
+  segundo plano. En Android 9 o superior, con huella configurada, se puede añadir la huella como
+  método rápido de desbloqueo; la contraseña sigue siendo el método de respaldo y nunca se
+  sustituye. Sin desbloquear no se muestran la cartera ni los precios guardados.
 - **Cifrado en reposo:** con la protección activa, `portfolio.json` y `quote_cache.json` se guardan
   cifrados con **AES-256-GCM**. La clave de datos es aleatoria y se envuelve con la contraseña
-  (PBKDF2-HMAC-SHA256, 310.000 iteraciones) o con una clave del Android Keystore que exige huella.
-  La clave solo vive en memoria mientras Faro está desbloqueado.
+  (PBKDF2-HMAC-SHA256, **600.000 iteraciones** y sal de 16 bytes). Si se activa la huella, la misma
+  clave se envuelve además con una clave AES-256 del Android Keystore que exige autenticación
+  biométrica. La clave de datos solo vive en memoria mientras Faro está desbloqueado.
+- **Bloqueo progresivo:** tras 3 contraseñas incorrectas seguidas, Faro aplica una espera de 5
+  segundos; cada fallo adicional duplica la espera hasta un máximo de 5 minutos. El contador y la
+  espera se guardan en `SharedPreferences` (`faro_lock_attempts`), así que se mantienen aunque se
+  cierre y reabra la app, y se limpian al desbloquear correctamente o al cambiar/desactivar la
+  protección.
+- **Compatibilidad con versiones anteriores:** los metadatos locales actuales son
+  `faro_lock.json` v2. Faro sigue leyendo `faro_lock.json` v1 y actualiza el coste de derivación
+  (hasta 600.000 iteraciones) al desbloquear con la contraseña. Las protecciones antiguas que
+  solo tenían huella se pueden seguir desbloqueando con ella; Faro pide entonces crear una
+  contraseña de respaldo para no quedarse sin acceso si la huella deja de estar disponible.
 - **Migración transparente:** al activar la protección se cifran los archivos existentes; al
   desactivarla se reescriben en claro. Si algo falla, Faro mantiene la protección anterior.
 - **Las copias de seguridad no cambian:** el formato `faro-backup` v1 y su cifrado opcional siguen
-  igual; la protección local solo afecta a los datos guardados en el dispositivo.
-- Botón **Bloquear ahora** y cambio de contraseña desde Ajustes. La contraseña no se guarda en
-  ningún sitio: si se olvida, no hay recuperación de los datos locales.
+  igual (PBKDF2-HMAC-SHA256 con 310.000 iteraciones, independiente del cifrado local); la
+  protección local solo afecta a los datos guardados en el dispositivo.
+- Desde Ajustes se puede **bloquear ahora**, **cambiar la contraseña**, **añadir/desactivar la
+  huella** y **desactivar la protección**. La contraseña no se guarda en ningún sitio: si se
+  olvida, no hay recuperación de los datos locales.
 
 ---
 
@@ -204,12 +244,19 @@ El APK está firmado y listo para instalar. No se ha publicado en Google Play.
 # Variante de depuración (paquete com.faro.finanzas.debug)
 ./gradlew :app:assembleDebug
 
+# Análisis estático de Android
+./gradlew :app:lintDebug
+
 # Variante de release, minificada y firmada
 ./gradlew :app:assembleRelease
 
 # Pruebas + release + copia a dist/ + verificación de firma + SHA-256
 ./scripts/build-release.sh
 ```
+
+El script `build-release.sh` lee la versión de `app/build.gradle.kts` (ya no está fijada en el
+script), falla si falta la firma o si `apksigner` no valida el APK, y escribe y comprueba
+`dist/SHA256SUMS`; cualquier error detiene el proceso.
 
 Salidas:
 
@@ -230,21 +277,29 @@ $ANDROID_HOME/build-tools/36.0.0/aapt2 dump badging \
 ### Pruebas unitarias
 
 La lógica de negocio, las cotizaciones, la caché local, la protección de datos, los iconos y el
-formato de las copias están cubiertos por **73 pruebas en 11 suites**, todas en verde:
+formato de las copias están cubiertos por **88 pruebas en 12 suites**, todas en verde:
 
 | Suite | Qué cubre |
 |---|---|
-| `PortfolioMathTest` | Valor actual, coste, precio medio, plusvalía, porcentajes, distribución por clase y por activo, exclusión del total, orden manual y conversión de moneda. |
-| `PortfolioOpsTest` | Compras, ajustes de cantidad al alza y a la baja, comisiones y borrado. |
-| `QuoteServiceTest` | Elegibilidad e identidad de cotización, CoinGecko, justETF, Onvista, FX con caché y errores en español (con transporte HTTP falso). |
-| `QuoteCacheTest` | Hidratación de activos desde caché, persistencia y poda de cotizaciones/FX/ids, recuperación de archivos corruptos, fallback sin conexión en formularios y caducidad de tipos de cambio. |
-| `BackupCodecTest` | Ida y vuelta JSON, cifrado, contraseña incorrecta, validación, ISIN, metadatos de cotización, icono, exclusión del total y orden manual. |
-| `FormattingTest` | Importes, porcentajes, precios, cantidades y fechas en formato español. |
-| `DecimalInputTest` | Entrada decimal con coma o punto, límites y normalización. |
-| `IsinValidatorTest` | Validación de ISIN y normalización del texto introducido. |
-| `DriveMultipartTest` | Construcción del cuerpo multipart de la API de Google Drive. |
-| `VaultCryptoTest` | Envoltura de la clave con contraseña, PBKDF2, AES-256-GCM con AAD, detección de manipulación, truncados y metadatos inválidos. |
-| `LocalDataProtectionTest` | Cartera y caché cifradas, migración plano ↔ cifrado, bloqueo, clave incorrecta y códec de archivos locales. |
+| `PortfolioMathTest` (14) | Valor actual, coste, precio medio, plusvalía, porcentajes, distribución por clase y por activo, exclusión del total, orden manual, conversión de moneda y exclusión de pendientes. |
+| `PortfolioOpsTest` (6) | Compras, ajustes de cantidad al alza y a la baja, comisiones y borrado. |
+| `QuoteServiceTest` (19) | Elegibilidad e identidad de cotización, CoinGecko, justETF, Onvista, FX con caché, errores en español, lote de cripto, caché de instrumento de Onvista, marcas de tiempo del proveedor, reintentos con backoff y `Retry-After`, y confirmación de variaciones anómalas (con transporte HTTP falso). |
+| `QuoteCacheTest` (6) | Hidratación de activos desde caché, persistencia y poda de cotizaciones/FX/ids, escrituras en lote, recuperación de archivos corruptos, fallback sin conexión en formularios y caducidad de tipos de cambio. |
+| `BackupCodecTest` (10) | Ida y vuelta JSON, cifrado, contraseña incorrecta, validación, ISIN, metadatos de cotización, icono, exclusión del total y orden manual. |
+| `FormattingTest` (5) | Importes, porcentajes, precios, cantidades y fechas en formato español. |
+| `DecimalInputTest` (4) | Entrada decimal con coma o punto, límites y normalización. |
+| `IsinValidatorTest` (3) | Validación de ISIN y normalización del texto introducido. |
+| `DriveMultipartTest` (2) | Construcción del cuerpo multipart de la API de Google Drive. |
+| `VaultCryptoTest` (6) | Envoltura de la clave con contraseña, PBKDF2, AES-256-GCM con AAD, detección de manipulación, truncados y metadatos inválidos. |
+| `LocalDataProtectionTest` (9) | Cartera y caché cifradas, migración plano ↔ cifrado, bloqueo, clave incorrecta, códec de archivos locales, `schemaVersion` de cartera, mutaciones en lote y recuperación desde la copia `.bak`. |
+| `AssetSearchTest` (4) | Búsqueda de activos por nombre, ticker, ISIN y clase, ignorando mayúsculas, tildes y espacios sobrantes. |
+
+### Integración continua
+
+El repositorio incluye `.github/workflows/ci.yml` para `push` y `pull_request`: prepara JDK 17 y
+Android SDK Platform 36 + Build-Tools 36.0.0, ejecuta
+`./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` y, si algo falla, publica los
+informes y resultados de tests como artefacto.
 
 ---
 
@@ -256,13 +311,13 @@ dominio es pura y testeable; la persistencia y la red quedan aisladas en reposit
 | Paquete | Responsabilidad |
 |---|---|
 | `model/` | `Asset`, `Purchase`, `AssetCategory`, `AssetIcons` y serialización de `BigDecimal`. |
-| `domain/` | `PortfolioMath`, `PortfolioOps` e `IsinValidator`: cálculos y reglas sin Android. |
-| `data/` | `PortfolioRepository` (JSON local atómico), `SettingsRepository` y `SecureSecretStore`. |
-| `quotes/` | `QuoteEligibility` y `QuoteService`: proveedores gratuitos (justETF, Onvista, CoinGecko, open.er-api.com), análisis de respuestas, FX y errores en español. `QuoteCacheStore` y `QuoteCache`: caché persistente de cotizaciones, FX e identificadores, e hidratación de activos. |
+| `domain/` | `PortfolioMath`, `PortfolioOps`, `IsinValidator` y `AssetSearch`: cálculos, búsqueda y reglas sin Android. |
+| `data/` | `PortfolioRepository` (JSON local atómico con `schemaVersion` y copia `.bak`), `SettingsRepository`, `SecureSecretStore`, `AtomicFiles`, `DataVaultCrypto`, `DataProtectionManager`, `BiometricKeyStore` y `ProtectionAttemptTracker`. |
+| `quotes/` | `QuoteEligibility` y `QuoteService`: proveedores gratuitos (justETF, Onvista, CoinGecko, open.er-api.com), reintentos, anomalías, análisis de respuestas, FX y errores en español. `QuoteCacheStore` y `QuoteCache`: caché persistente de cotizaciones, FX e identificadores, e hidratación de activos. |
 | `backup/` | `BackupCodec`, modelos de copia y lectura/escritura mediante SAF. |
 | `drive/` | Autorización, API REST de Drive, sincronización, WorkManager y errores en español. |
-| `ui/` | Pantallas Compose, componentes, tema, tipografía y navegación. |
-| raíz | `FaroApp` (contenedor manual), `MainActivity`, `MainViewModel`. |
+| `ui/` | Pantallas Compose y componentes separados (portada, cartera, detalle, formulario, ajustes), bloqueo y biometría, tema, tipografía y navegación. |
+| raíz | `FaroApp` (contenedor manual), `MainActivity` y `MainViewModel` dividido en `MainUiModels` y extensiones de protección, cotizaciones, activos, copias y Drive. |
 
 ### Tecnología
 
@@ -278,14 +333,22 @@ dominio es pura y testeable; la persistencia y la red quedan aisladas en reposit
 ### Datos y privacidad
 
 - La cartera se guarda en `portfolio.json` dentro del almacenamiento privado de la app, con
-  escritura atómica (archivo temporal + `fsync` + rename).
-- La caché de cotizaciones, tipos de cambio e identificadores de CoinGecko vive en
-  `quote_cache.json`, también con escritura atómica y recuperación silenciosa si se daña.
+  escritura atómica (archivo temporal + `fsync` + rename), campo `schemaVersion` (v1, opcional
+  para leer carteras antiguas) y una copia `portfolio.json.bak` que se actualiza en cada escritura.
+  Si el archivo principal no se puede leer, Faro aparta el dañado como `portfolio.corrupt.bak` y
+  intenta recuperar la cartera desde `.bak`.
+- La caché de cotizaciones, tipos de cambio, identificadores de CoinGecko y coordenadas de
+  instrumento de Onvista vive en `quote_cache.json`, también con escritura atómica y recuperación
+  silenciosa si se daña (se conserva una copia `.corrupt.bak`).
 - Con la **protección de datos** activa, ambos archivos se cifran con AES-256-GCM y solo se leen
-  tras desbloquear. La clave de datos se guarda envuelta en `faro_lock.json` (con la contraseña o
-  con una clave del Android Keystore que exige huella); la contraseña y la huella no se almacenan.
+  tras desbloquear. La clave de datos se guarda envuelta en `faro_lock.json` con la contraseña
+  (PBKDF2-HMAC-SHA256, 600.000 iteraciones) y, opcionalmente, con una clave del Android Keystore
+  que exige huella; la contraseña y la huella no se almacenan. El bloqueo progresivo guarda solo
+  el contador de intentos y la fecha de desbloqueo en `SharedPreferences`.
 - Los ajustes viven en `SharedPreferences` (tema, moneda base y preferencias; no contienen la
   cartera).
+- Los textos visibles de la interfaz y el ViewModel están extraídos a `res/values/strings.xml` en
+  español.
 - No hay servidor propio, analítica ni publicidad. `android:allowBackup="false"`.
 - Los tokens de Google Drive son de corta duración y nunca se guardan en disco.
 - La contraseña de cifrado de Drive se cifra con una clave AES no exportable del Android Keystore.
@@ -344,7 +407,10 @@ Las copias cifradas envuelven la carga útil en un documento con metadatos:
 - Contraseña mínima de 8 caracteres; tamaño máximo de archivo: 10 MB.
 
 La importación comprueba formato, versión, moneda, límites numéricos, fechas, ISIN e identificadores,
-y sanea los datos antes de mostrarlos. Después, sustituye la cartera actual.
+y sanea los datos antes de mostrarlos. Si la copia está cifrada pide la contraseña; después muestra
+una confirmación con los activos entrantes y los actuales antes de sustituir la cartera, y ofrece
+**Deshacer** desde el aviso para restaurar la cartera y la moneda base anteriores mientras la app
+siga desbloqueada.
 
 ---
 
@@ -413,12 +479,15 @@ un POCO F1 con Android 15:
   conexión ni tipo de cambio en caché cancelado sin modificar los datos.
 - Compras: alta, edición, borrado y ajuste de cantidad al alza y a la baja.
 - Cartera con varios activos, filtros, distribución, tema claro/oscuro y selector de fechas.
-- Exportación e importación de copias en claro y cifradas; contraseña incorrecta y confirmación
-  antes de reemplazar la cartera.
+- Exportación e importación de copias en claro y cifradas; contraseña incorrecta, confirmación con
+  recuento de activos antes de reemplazar la cartera y acción **Deshacer** para restaurar la
+  cartera y la moneda base anteriores.
 - Protección de datos con contraseña: activación desde Ajustes, cifrado de `portfolio.json` y
   `quote_cache.json` (cabecera `FAROENC1`), arranque bloqueado, rechazo de contraseña incorrecta,
-  desbloqueo, cambio de contraseña (la antigua deja de valer), bloqueo manual, auto-bloqueo al
-  pasar a segundo plano y desactivación con vuelta a JSON plano.
+  bloqueo progresivo tras 3 fallos, desbloqueo, cambio de contraseña (la antigua deja de valer),
+  bloqueo manual, auto-bloqueo al pasar a segundo plano y desactivación con vuelta a JSON plano.
+- Recuperación local de la cartera desde `portfolio.json.bak` cuando el archivo principal está
+  dañado (dejando el dañado como `portfolio.corrupt.bak`), cubierta además por pruebas unitarias.
 - Flujo de conexión con Google Drive: se abre la pantalla de acceso de Google Play Services y,
   al cancelar, Faro muestra «Autorización cancelada.» sin cerrarse.
 
@@ -434,10 +503,17 @@ Limitaciones conocidas y transparencia:
   de Google Cloud. Hace falta completar la configuración de
   [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md) en un dispositivo con cuenta de Google.
 - El desbloqueo con **huella** no se ha podido verificar de extremo a extremo en el entorno de
-  desarrollo porque el emulador de pruebas no tiene una huella configurada; el flujo con contraseña
-  sí está probado. La huella usa el `BiometricPrompt` del sistema y una clave del Android Keystore.
+  desarrollo porque el emulador de pruebas no tiene una huella configurada; hace falta probarlo en
+  un dispositivo real con biometría configurada. La huella usa el `BiometricPrompt` del sistema y
+  una clave del Android Keystore; la contraseña está cubierta por pruebas unitarias y se ha
+  verificado en el emulador.
 - Si se olvida la contraseña de protección, no hay forma de recuperar los datos locales: es una
-  decisión de diseño. Las copias de seguridad exportadas antes siguen siendo válidas.
+  decisión de diseño. Las protecciones antiguas solo con huella siguen funcionando hasta que se
+  añada una contraseña de respaldo; si la huella deja de estar disponible y no hay contraseña,
+  habrá que restaurar una copia de seguridad.
+- Las pruebas automáticas cubren la lógica de dominio, cotizaciones/caché, protección con
+  contraseña y formato de copias; no cubren la interfaz ni la integración real con huella o Google
+  Drive, que requieren dispositivo/cuenta real.
 - Las cotizaciones dependen de servicios públicos gratuitos sin contrato de nivel de servicio:
   CoinGecko puede limitar las consultas, y justETF y Onvista son endpoints públicos no oficiales
   que podrían cambiar o limitar el acceso. Faro avisa en español y mantiene el último precio

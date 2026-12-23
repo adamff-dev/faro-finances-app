@@ -31,6 +31,7 @@ import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -54,12 +56,61 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.faro.finanzas.MainViewModel
+import com.faro.finanzas.addPurchase
+import com.faro.finanzas.backupToDriveNow
+import com.faro.finanzas.beginBiometricSetup
+import com.faro.finanzas.beginBiometricUnlock
+import com.faro.finanzas.beginExternalFlow
+import com.faro.finanzas.cancelBiometricSetup
+import com.faro.finanzas.cancelBiometricUnlock
+import com.faro.finanzas.cancelDriveRestorePassword
+import com.faro.finanzas.cancelImportPassword
+import com.faro.finanzas.cancelPlainImport
+import com.faro.finanzas.changeDrivePassword
+import com.faro.finanzas.changeProtectionPassword
+import com.faro.finanzas.completeBiometricSetup
+import com.faro.finanzas.completeBiometricUnlock
+import com.faro.finanzas.confirmDriveRestore
+import com.faro.finanzas.confirmImportPassword
+import com.faro.finanzas.confirmPlainImport
+import com.faro.finanzas.connectDrive
+import com.faro.finanzas.createAsset
+import com.faro.finanzas.deleteAsset
+import com.faro.finanzas.deletePurchase
+import com.faro.finanzas.disableBiometricUnlock
+import com.faro.finanzas.disableDriveEncryption
+import com.faro.finanzas.disableProtection
+import com.faro.finanzas.disconnectDrive
+import com.faro.finanzas.enableDriveEncryption
+import com.faro.finanzas.enablePasswordProtection
+import com.faro.finanzas.endExternalFlow
+import com.faro.finanzas.exportToUri
+import com.faro.finanzas.lockNow
+import com.faro.finanzas.lookupPrice
+import com.faro.finanzas.onBiometricSetupError
+import com.faro.finanzas.onBiometricUnlockError
+import com.faro.finanzas.onDriveConsentResult
+import com.faro.finanzas.prepareImport
+import com.faro.finanzas.refreshAllPrices
+import com.faro.finanzas.refreshAssetQuote
+import com.faro.finanzas.reorderAssets
+import com.faro.finanzas.restoreFromDrive
+import com.faro.finanzas.setAssetIncludedInTotals
+import com.faro.finanzas.setDriveAutoBackup
+import com.faro.finanzas.setLegacyProtectionPassword
+import com.faro.finanzas.setTotalQuantity
+import com.faro.finanzas.undoLastImport
+import com.faro.finanzas.unlockWithPassword
+import com.faro.finanzas.updateAsset
+import com.faro.finanzas.updatePurchase
 import com.faro.finanzas.UiEvent
 import com.faro.finanzas.data.ProtectionState
 import com.faro.finanzas.ui.components.ConfirmDialog
+import com.faro.finanzas.ui.components.PasswordCreateDialog
 import com.faro.finanzas.ui.components.PasswordPromptDialog
 import com.faro.finanzas.ui.theme.FaroTheme
 import com.faro.finanzas.ui.theme.shouldUseDarkTheme
+import com.faro.finanzas.R
 
 @Composable
 fun FaroRoot(viewModel: MainViewModel) {
@@ -115,10 +166,16 @@ fun FaroRoot(viewModel: MainViewModel) {
                 when (event) {
                     is UiEvent.Message -> {
                         snackbarHostState.currentSnackbarData?.dismiss()
-                        snackbarHostState.showSnackbar(
+                        val result = snackbarHostState.showSnackbar(
                             message = event.text,
-                            duration = SnackbarDuration.Short,
+                            actionLabel = event.actionLabel,
+                            duration = if (event.actionLabel != null) {
+                                SnackbarDuration.Long
+                            } else {
+                                SnackbarDuration.Short
+                            },
                         )
+                        if (result == SnackbarResult.ActionPerformed) event.onAction?.invoke()
                     }
 
                     is UiEvent.LaunchDriveConsent -> {
@@ -128,7 +185,7 @@ fun FaroRoot(viewModel: MainViewModel) {
                             viewModel.onDriveConsentResult(Activity.RESULT_CANCELED, null)
                             snackbarHostState.currentSnackbarData?.dismiss()
                             snackbarHostState.showSnackbar(
-                                message = "No se pudo abrir la autorización de Google.",
+                                message = context.getString(R.string.ui_no_se_pudo_abrir_la_autorizacion_de_google),
                                 duration = SnackbarDuration.Short,
                             )
                         }
@@ -216,8 +273,10 @@ fun FaroRoot(viewModel: MainViewModel) {
                             onCompleteBiometricSetup = viewModel::completeBiometricSetup,
                             onCancelBiometricSetup = viewModel::cancelBiometricSetup,
                             onBiometricSetupError = viewModel::onBiometricSetupError,
+                            onDisableBiometricUnlock = viewModel::disableBiometricUnlock,
                             onLockNow = viewModel::lockNow,
                             onChangeProtectionPassword = viewModel::changeProtectionPassword,
+                            onSetLegacyPassword = viewModel::setLegacyProtectionPassword,
                             onDisableProtection = viewModel::disableProtection,
                             onBeginExternalFlow = viewModel::beginExternalFlow,
                             onEndExternalFlow = viewModel::endExternalFlow,
@@ -294,10 +353,9 @@ fun FaroRoot(viewModel: MainViewModel) {
 
         if (uiState.importDialog.visible) {
             PasswordPromptDialog(
-                title = "Copia cifrada",
-                subtitle = "Esta copia está cifrada. Introduce su contraseña para importarla; " +
-                    "se reemplazarán tus activos actuales.",
-                confirmLabel = "Importar",
+                title = stringResource(R.string.ui_copia_cifrada),
+                subtitle = stringResource(R.string.ui_import_encrypted_prompt_subtitle),
+                confirmLabel = stringResource(R.string.action_import),
                 error = uiState.importDialog.error,
                 busy = uiState.importDialog.busy,
                 onConfirm = viewModel::confirmImportPassword,
@@ -307,10 +365,9 @@ fun FaroRoot(viewModel: MainViewModel) {
 
         if (uiState.restoreDialog.visible) {
             PasswordPromptDialog(
-                title = "Copia de Drive cifrada",
-                subtitle = "La copia guardada en Google Drive está cifrada. Introduce su contraseña para " +
-                    "restaurarla; se reemplazarán tus activos actuales.",
-                confirmLabel = "Restaurar",
+                title = stringResource(R.string.ui_copia_de_drive_cifrada),
+                subtitle = stringResource(R.string.ui_drive_restore_encrypted_prompt_subtitle),
+                confirmLabel = stringResource(R.string.action_restore),
                 error = uiState.restoreDialog.error,
                 busy = uiState.restoreDialog.busy,
                 onConfirm = viewModel::confirmDriveRestore,
@@ -321,21 +378,40 @@ fun FaroRoot(viewModel: MainViewModel) {
         if (uiState.importConfirm.visible) {
             val incoming = uiState.importConfirm.assetCount
             val current = uiState.assets.size
-            val incomingLabel = if (incoming == 1) "1 activo" else "$incoming activos"
-            val currentLabel = if (current == 1) "1 activo" else "$current activos"
+            val incomingLabel = if (incoming == 1) {
+                stringResource(R.string.ui_1_activo)
+            } else {
+                stringResource(R.string.ui_incoming_activos, incoming)
+            }
+            val currentLabel = if (current == 1) {
+                stringResource(R.string.ui_1_activo)
+            } else {
+                stringResource(R.string.ui_current_activos, current)
+            }
             val fromDrive = uiState.importConfirm.fromDrive
             ConfirmDialog(
-                title = if (fromDrive) "Restaurar copia de Drive" else "Importar copia",
+                title = if (fromDrive) stringResource(R.string.ui_restaurar_copia_de_drive) else stringResource(R.string.ui_importar_copia),
                 message = if (current == 0) {
-                    "La copia contiene $incomingLabel y se convertirá en tu cartera actual."
+                    stringResource(R.string.ui_import_confirm_empty_message, incomingLabel)
                 } else {
-                    "La copia contiene $incomingLabel y reemplazará tu cartera actual ($currentLabel). " +
-                        "Esta acción no se puede deshacer."
+                    stringResource(R.string.ui_import_confirm_replace_message, incomingLabel, currentLabel)
                 },
-                confirmLabel = if (fromDrive) "Restaurar" else "Importar",
+                confirmLabel = if (fromDrive) stringResource(R.string.action_restore) else stringResource(R.string.action_import),
                 destructive = true,
                 onConfirm = viewModel::confirmPlainImport,
                 onDismiss = viewModel::cancelPlainImport,
+            )
+        }
+
+        val unlockedProtection = uiState.protection as? ProtectionState.Unlocked
+        if (unlockedProtection?.needsPasswordSetup == true) {
+            PasswordCreateDialog(
+                title = stringResource(R.string.ui_anade_una_contrasena_de_respaldo),
+                subtitle = stringResource(R.string.ui_legacy_dialog_subtitle),
+                confirmLabel = stringResource(R.string.ui_guardar_contrasena),
+                warning = stringResource(R.string.ui_legacy_dialog_warning),
+                onConfirm = viewModel::setLegacyProtectionPassword,
+                onDismiss = viewModel::lockNow,
             )
         }
     }
@@ -383,14 +459,14 @@ private fun FaroBottomDock(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 DockItem(
-                    label = "Cartera",
+                    label = stringResource(R.string.nav_portfolio),
                     icon = Icons.Rounded.PieChart,
                     selected = currentRoute == "portfolio",
                     onClick = { onSelect("portfolio") },
                     modifier = Modifier.weight(1f),
                 )
                 DockItem(
-                    label = "Ajustes",
+                    label = stringResource(R.string.nav_settings),
                     icon = Icons.Rounded.Tune,
                     selected = currentRoute == "settings",
                     onClick = { onSelect("settings") },

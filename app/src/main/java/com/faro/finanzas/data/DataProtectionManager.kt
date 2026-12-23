@@ -7,7 +7,6 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import java.io.File
-import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.Arrays
@@ -25,20 +24,23 @@ import kotlinx.coroutines.withContext
  * Protects local user data at rest with a random AES-256 data key.
  *
  * - Password mode wraps the data key with PBKDF2-HMAC-SHA256 + AES-GCM.
- * - Biometric mode wraps the data key with a non-exportable Android Keystore key
- *   that requires fingerprint authentication for every use.
+ * - Fingerprint unlock is an optional second wrap with a non-exportable Android
+ *   Keystore key. A password is always required, so a lost or invalidated
+ *   fingerprint can never lock the person out of their data.
  *
  * Local data files are encrypted with the data key while the app is unlocked.
- * Locking clears the key from memory. Metadata (salt, wrapped key) lives in
+ * Locking clears the key from memory. Metadata (salt, wrapped keys) lives in
  * `faro_lock.json` and contains no recoverable secret on its own.
  */
 class DataProtectionManager(context: Context) : LocalFileProtection {
     private val appContext = context.applicationContext
     private val metadataFile = File(appContext.filesDir, METADATA_FILE_NAME)
+    private val attempts = ProtectionAttemptTracker(appContext)
     private val keyLock = Any()
 
     @Volatile
     private var dataKeyBytes: ByteArray? = null
+
     @Volatile
     private var writesSuspended = false
     private var metadata: ProtectionMetadata? = null
@@ -53,8 +55,7 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
             _state.value = ProtectionState.Locked(method = null, error = loaded.error)
         } else if (loaded.metadata != null) {
             metadata = loaded.metadata
-            val method = ProtectionMethod.valueOf(loaded.metadata.method)
-            _state.value = ProtectionState.Locked(method)
+            _state.value = lockedState(loaded.metadata)
         }
     }
 
@@ -80,13 +81,17 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
             return VaultResult.Failure("La protección de datos ya está activada.")
         }
         return withContext(Dispatchers.Default) {
+            var dataKey: ByteArray? = null
+            var transferred = false
             try {
                 val random = SecureRandom()
                 val salt = VaultCrypto.randomBytes(VaultCrypto.SALT_BYTES, random)
-                val dataKey = VaultCrypto.randomDataKey(random)
+                val key = VaultCrypto.randomDataKey(random)
+                dataKey = key
                 val kek = VaultCrypto.deriveKey(password, salt, VaultCrypto.ITERATIONS)
-                val wrapped = VaultCrypto.wrapDataKey(kek, dataKey, random)
+                val wrapped = VaultCrypto.wrapDataKey(kek, key, random)
                 val next = ProtectionMetadata(
+                    version = VaultCrypto.VERSION,
                     method = ProtectionMethod.PASSWORD.name,
                     iterations = VaultCrypto.ITERATIONS,
                     salt = ProtectionMetadataCodec.encodeBase64(salt),
@@ -97,20 +102,32 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
                         return@withContext VaultResult.Failure("La protección de datos ya está activada.")
                     }
                     writeMetadata(next)
+                    runCatching { BiometricKeyStore.deleteBiometricKey() }
                     metadata = next
-                    dataKeyBytes = dataKey
-                    _state.value = ProtectionState.Unlocked(ProtectionMethod.PASSWORD)
+                    dataKeyBytes = key
+                    transferred = true
+                    attempts.clearFailedAttempts()
+                    _state.value = ProtectionState.Unlocked(
+                        method = ProtectionMethod.PASSWORD,
+                        biometricEnabled = false,
+                    )
                 }
                 VaultResult.Success
             } catch (e: Exception) {
                 Log.e(TAG, "No se pudo activar la protección con contraseña", e)
                 VaultResult.Failure("No se pudo activar la protección con contraseña.")
+            } finally {
+                if (!transferred) dataKey?.let { Arrays.fill(it, 0) }
             }
         }
     }
 
     suspend fun unlockWithPassword(password: String): VaultResult {
         if (password.isEmpty()) return VaultResult.Failure("Introduce la contraseña.")
+        val remaining = attempts.lockoutRemainingMs()
+        if (remaining > 0) {
+            return VaultResult.Failure(attempts.lockoutMessage(remaining))
+        }
         val current = synchronized(keyLock) {
             if (_state.value !is ProtectionState.Locked) {
                 return VaultResult.Failure("La protección no está bloqueada.")
@@ -118,27 +135,41 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
             metadata
         } ?: return VaultResult.Failure("No se pudo leer la configuración de protección.")
         if (current.method != ProtectionMethod.PASSWORD.name) {
-            return VaultResult.Failure("Esta protección usa la huella.")
+            return VaultResult.Failure(
+                "Esta protección no tiene contraseña de respaldo. Desbloquea con la huella y " +
+                    "añade una contraseña desde Ajustes.",
+            )
         }
         return withContext(Dispatchers.Default) {
+            var dataKey: ByteArray? = null
+            var transferred = false
             try {
                 val salt = ProtectionMetadataCodec.decodeBase64(current.salt)
                 val wrapped = ProtectionMetadataCodec.decodeBase64(current.wrappedKey)
                 val kek = VaultCrypto.deriveKey(password, salt, current.iterations)
-                val dataKey = VaultCrypto.unwrapDataKey(kek, wrapped)
+                val key = VaultCrypto.unwrapDataKey(kek, wrapped)
+                dataKey = key
+                upgradePasswordMetadata(current, key, password)
                 synchronized(keyLock) {
                     if (_state.value !is ProtectionState.Locked) {
                         return@withContext VaultResult.Failure("La app ya está desbloqueada.")
                     }
-                    dataKeyBytes = dataKey
-                    _state.value = ProtectionState.Unlocked(ProtectionMethod.PASSWORD)
+                    dataKeyBytes = key
+                    transferred = true
+                    attempts.clearFailedAttempts()
+                    _state.value = ProtectionState.Unlocked(
+                        method = ProtectionMethod.PASSWORD,
+                        biometricEnabled = current.hasBiometricWrap,
+                    )
                 }
                 VaultResult.Success
             } catch (e: WrongVaultSecretException) {
-                VaultResult.Failure("Contraseña incorrecta. Inténtalo de nuevo.")
+                VaultResult.Failure(attempts.registerFailedAttempt())
             } catch (e: Exception) {
                 Log.e(TAG, "No se pudo desbloquear con contraseña", e)
                 VaultResult.Failure("No se pudo desbloquear la app.")
+            } finally {
+                if (!transferred) dataKey?.let { Arrays.fill(it, 0) }
             }
         }
     }
@@ -152,19 +183,23 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
         val dataKey = synchronized(keyLock) {
             val unlocked = _state.value as? ProtectionState.Unlocked
                 ?: return VaultResult.Failure("Desbloquea la app antes de cambiar la contraseña.")
-            if (unlocked.method != ProtectionMethod.PASSWORD) {
-                return VaultResult.Failure("La protección actual no usa contraseña.")
+            if (unlocked.needsPasswordSetup || metadata?.method != ProtectionMethod.PASSWORD.name) {
+                return VaultResult.Failure("Añade una contraseña de respaldo antes de cambiarla.")
             }
             dataKeyBytes?.copyOf()
         } ?: return VaultResult.Failure("No se pudo cambiar la contraseña.")
         return withContext(Dispatchers.Default) {
             try {
+                val current = synchronized(keyLock) { metadata }
+                    ?: return@withContext VaultResult.Failure("No se pudo cambiar la contraseña.")
                 val random = SecureRandom()
                 val salt = VaultCrypto.randomBytes(VaultCrypto.SALT_BYTES, random)
                 val kek = VaultCrypto.deriveKey(newPassword, salt, VaultCrypto.ITERATIONS)
                 val wrapped = VaultCrypto.wrapDataKey(kek, dataKey, random)
-                val next = ProtectionMetadata(
+                val next = current.copy(
+                    version = VaultCrypto.VERSION,
                     method = ProtectionMethod.PASSWORD.name,
+                    kdf = VaultCrypto.KDF,
                     iterations = VaultCrypto.ITERATIONS,
                     salt = ProtectionMetadataCodec.encodeBase64(salt),
                     wrappedKey = ProtectionMetadataCodec.encodeBase64(wrapped),
@@ -175,11 +210,71 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
                     }
                     writeMetadata(next)
                     metadata = next
+                    _state.value = ProtectionState.Unlocked(
+                        method = ProtectionMethod.PASSWORD,
+                        biometricEnabled = next.hasBiometricWrap,
+                    )
                 }
                 VaultResult.Success
             } catch (e: Exception) {
                 Log.e(TAG, "No se pudo cambiar la contraseña de protección", e)
                 VaultResult.Failure("No se pudo cambiar la contraseña.")
+            } finally {
+                Arrays.fill(dataKey, 0)
+            }
+        }
+    }
+
+    /** Upgrades a legacy fingerprint-only protection with a password fallback. */
+    suspend fun setPasswordForLegacyProtection(password: String): VaultResult {
+        if (password.length < VaultCrypto.MIN_PASSWORD_LENGTH) {
+            return VaultResult.Failure(
+                "La contraseña debe tener al menos ${VaultCrypto.MIN_PASSWORD_LENGTH} caracteres.",
+            )
+        }
+        val dataKey = synchronized(keyLock) {
+            val unlocked = _state.value as? ProtectionState.Unlocked
+                ?: return VaultResult.Failure("Desbloquea la app antes de añadir la contraseña.")
+            if (!unlocked.needsPasswordSetup) {
+                return VaultResult.Failure("La protección ya tiene una contraseña de respaldo.")
+            }
+            dataKeyBytes?.copyOf()
+        } ?: return VaultResult.Failure("No se pudo añadir la contraseña de respaldo.")
+        return withContext(Dispatchers.Default) {
+            try {
+                val current = synchronized(keyLock) { metadata }
+                    ?: return@withContext VaultResult.Failure("No se pudo leer la configuración de protección.")
+                val random = SecureRandom()
+                val salt = VaultCrypto.randomBytes(VaultCrypto.SALT_BYTES, random)
+                val kek = VaultCrypto.deriveKey(password, salt, VaultCrypto.ITERATIONS)
+                val wrapped = VaultCrypto.wrapDataKey(kek, dataKey, random)
+                val biometricWrap = current.biometricWrappedKey.ifBlank {
+                    if (current.method == ProtectionMethod.BIOMETRIC.name) current.wrappedKey else ""
+                }
+                val next = ProtectionMetadata(
+                    version = VaultCrypto.VERSION,
+                    method = ProtectionMethod.PASSWORD.name,
+                    iterations = VaultCrypto.ITERATIONS,
+                    salt = ProtectionMetadataCodec.encodeBase64(salt),
+                    wrappedKey = ProtectionMetadataCodec.encodeBase64(wrapped),
+                    biometricWrappedKey = biometricWrap,
+                )
+                synchronized(keyLock) {
+                    if (_state.value !is ProtectionState.Unlocked) {
+                        return@withContext VaultResult.Failure("La app está bloqueada.")
+                    }
+                    writeMetadata(next)
+                    metadata = next
+                    attempts.clearFailedAttempts()
+                    _state.value = ProtectionState.Unlocked(
+                        method = ProtectionMethod.PASSWORD,
+                        biometricEnabled = next.hasBiometricWrap,
+                    )
+                }
+                VaultResult.Success
+            } catch (e: Exception) {
+                Log.e(TAG, "No se pudo añadir la contraseña de respaldo", e)
+                VaultResult.Failure("No se pudo añadir la contraseña de respaldo.")
             } finally {
                 Arrays.fill(dataKey, 0)
             }
@@ -205,36 +300,60 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
         }
 
     /**
-     * Creates the Keystore key and an encrypting Cipher for the biometric setup.
-     * The returned Cipher must be authorized through the system BiometricPrompt and
-     * then passed to [finishBiometricEnrollment].
+     * Creates the Keystore key and an encrypting Cipher to add fingerprint unlock
+     * to an already password-protected session.
      */
     fun beginBiometricEnrollment(): Cipher? {
         synchronized(keyLock) {
-            if (_state.value !is ProtectionState.Unprotected) return null
+            val unlocked = _state.value as? ProtectionState.Unlocked ?: return null
+            if (unlocked.needsPasswordSetup) return null
+            if (metadata?.method != ProtectionMethod.PASSWORD.name) return null
+            if (metadata?.hasBiometricWrap == true) return null
             if (!isBiometricAvailable()) return null
         }
+        var dataKey: ByteArray? = null
+        var stored = false
         return try {
-            val dataKey = VaultCrypto.randomDataKey()
-            runCatching { deleteBiometricKey() }
-            val key = createBiometricKey()
+            dataKey = synchronized(keyLock) { dataKeyBytes?.copyOf() } ?: return null
+            runCatching { BiometricKeyStore.deleteBiometricKey() }
+            val key = BiometricKeyStore.createBiometricKey()
             val cipher = Cipher.getInstance(VaultCrypto.CIPHER)
             cipher.init(Cipher.ENCRYPT_MODE, key)
-            synchronized(keyLock) {
-                pendingEnrollmentKey?.let { Arrays.fill(it, 0) }
-                pendingEnrollmentKey = dataKey
+            val accepted = synchronized(keyLock) {
+                val unlocked = _state.value as? ProtectionState.Unlocked
+                if (unlocked == null || unlocked.needsPasswordSetup ||
+                    metadata?.method != ProtectionMethod.PASSWORD.name ||
+                    metadata?.hasBiometricWrap == true
+                ) {
+                    false
+                } else {
+                    pendingEnrollmentKey?.let { Arrays.fill(it, 0) }
+                    pendingEnrollmentKey = dataKey
+                    stored = true
+                    true
+                }
+            }
+            if (!accepted) {
+                runCatching { BiometricKeyStore.deleteBiometricKey() }
+                return null
             }
             cipher
         } catch (e: Exception) {
             Log.e(TAG, "No se pudo iniciar la protección con huella", e)
-            runCatching { deleteBiometricKey() }
+            runCatching { BiometricKeyStore.deleteBiometricKey() }
             null
+        } finally {
+            if (!stored) dataKey?.let { Arrays.fill(it, 0) }
         }
     }
 
     fun finishBiometricEnrollment(cipher: Cipher): VaultResult {
         val pending = synchronized(keyLock) {
-            if (_state.value !is ProtectionState.Unprotected) return VaultResult.Failure("La protección de datos ya está activada.")
+            val unlocked = _state.value as? ProtectionState.Unlocked
+                ?: return VaultResult.Failure("Desbloquea la app antes de activar la huella.")
+            if (unlocked.needsPasswordSetup) {
+                return VaultResult.Failure("Añade primero una contraseña de respaldo.")
+            }
             pendingEnrollmentKey
         } ?: return VaultResult.Failure("No hay ninguna protección con huella pendiente.")
         return try {
@@ -245,37 +364,74 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
                 return VaultResult.Failure("No se pudo activar la protección con huella.")
             }
             val wrapped = VaultCrypto.encodeWrappedKey(iv, ciphertext)
-            val next = ProtectionMetadata(
-                method = ProtectionMethod.BIOMETRIC.name,
-                iterations = 0,
-                wrappedKey = ProtectionMetadataCodec.encodeBase64(wrapped),
-            )
             synchronized(keyLock) {
-                if (_state.value !is ProtectionState.Unprotected) {
-                    return VaultResult.Failure("La protección de datos ya está activada.")
-                }
+                val unlocked = _state.value as? ProtectionState.Unlocked
+                    ?: return VaultResult.Failure("La app está bloqueada.")
+                val current = metadata
+                    ?: return VaultResult.Failure("No se pudo leer la configuración de protección.")
+                val next = current.copy(
+                    version = VaultCrypto.VERSION,
+                    biometricWrappedKey = ProtectionMetadataCodec.encodeBase64(wrapped),
+                )
                 writeMetadata(next)
                 metadata = next
-                dataKeyBytes = pending
                 pendingEnrollmentKey = null
-                _state.value = ProtectionState.Unlocked(ProtectionMethod.BIOMETRIC)
+                _state.value = unlocked.copy(biometricEnabled = true)
             }
             VaultResult.Success
         } catch (e: Exception) {
             Log.e(TAG, "No se pudo completar la protección con huella", e)
             cancelBiometricEnrollment()
             VaultResult.Failure("No se pudo activar la protección con huella.")
+        } finally {
+            Arrays.fill(pending, 0)
         }
     }
 
     fun cancelBiometricEnrollment() {
-        val method = synchronized(keyLock) {
+        synchronized(keyLock) {
             pendingEnrollmentKey?.let { Arrays.fill(it, 0) }
             pendingEnrollmentKey = null
-            (_state.value as? ProtectionState.Unlocked)?.method
+            if (metadata?.hasBiometricWrap != true) {
+                runCatching { BiometricKeyStore.deleteBiometricKey() }
+            }
         }
-        if (method != ProtectionMethod.BIOMETRIC) {
-            runCatching { deleteBiometricKey() }
+    }
+
+    /** Removes fingerprint unlock while keeping the password fallback. */
+    fun disableBiometricUnlock(): VaultResult {
+        synchronized(keyLock) {
+            val unlocked = _state.value as? ProtectionState.Unlocked
+                ?: return VaultResult.Failure("Desbloquea la app antes de desactivar la huella.")
+            val current = metadata
+                ?: return VaultResult.Failure("No se pudo leer la configuración de protección.")
+            if (!current.hasBiometricWrap) {
+                return VaultResult.Failure("La huella no está activada.")
+            }
+            if (current.method != ProtectionMethod.PASSWORD.name) {
+                return VaultResult.Failure(
+                    "Añade primero una contraseña de respaldo; sin ella no quedaría forma de " +
+                        "desbloquear Faro.",
+                )
+            }
+            return try {
+                val next = current.copy(
+                    version = VaultCrypto.VERSION,
+                    biometricWrappedKey = "",
+                )
+                writeMetadata(next)
+                metadata = next
+                runCatching { BiometricKeyStore.deleteBiometricKey() }
+                _state.value = unlocked.copy(
+                    method = ProtectionMethod.PASSWORD,
+                    biometricEnabled = false,
+                    needsPasswordSetup = false,
+                )
+                VaultResult.Success
+            } catch (e: Exception) {
+                Log.e(TAG, "No se pudo desactivar la huella", e)
+                VaultResult.Failure("No se pudo desactivar la huella.")
+            }
         }
     }
 
@@ -285,10 +441,10 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
             if (_state.value !is ProtectionState.Locked) return null
             metadata
         } ?: return null
-        if (current.method != ProtectionMethod.BIOMETRIC.name) return null
+        val wrapText = current.biometricWrapOrNull() ?: return null
         return try {
-            val key = existingBiometricKey() ?: return null
-            val wrapped = ProtectionMetadataCodec.decodeBase64(current.wrappedKey)
+            val key = BiometricKeyStore.existingBiometricKey() ?: return null
+            val wrapped = ProtectionMetadataCodec.decodeBase64(wrapText)
             val (iv, _) = VaultCrypto.decodeWrappedKey(wrapped)
             val cipher = Cipher.getInstance(VaultCrypto.CIPHER)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(VaultCrypto.TAG_BITS, iv))
@@ -306,27 +462,45 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
             }
             metadata
         } ?: return VaultResult.Failure("No se pudo leer la configuración de protección.")
-        if (current.method != ProtectionMethod.BIOMETRIC.name) {
-            return VaultResult.Failure("Esta protección usa contraseña.")
-        }
+        val wrapText = current.biometricWrapOrNull()
+            ?: return VaultResult.Failure("La huella no está activada.")
+        var dataKey: ByteArray? = null
+        var transferred = false
         return try {
-            val wrapped = ProtectionMetadataCodec.decodeBase64(current.wrappedKey)
+            val wrapped = ProtectionMetadataCodec.decodeBase64(wrapText)
             val (_, ciphertext) = VaultCrypto.decodeWrappedKey(wrapped)
-            val dataKey = cipher.doFinal(ciphertext)
-            if (dataKey.size != VaultCrypto.KEY_BYTES) {
+            val key = cipher.doFinal(ciphertext)
+            dataKey = key
+            if (key.size != VaultCrypto.KEY_BYTES) {
                 return VaultResult.Failure("No se pudo desbloquear la app.")
             }
+            val legacy = current.version == 1 && current.method == ProtectionMethod.BIOMETRIC.name
             synchronized(keyLock) {
                 if (_state.value !is ProtectionState.Locked) {
                     return VaultResult.Failure("La app ya está desbloqueada.")
                 }
-                dataKeyBytes = dataKey
-                _state.value = ProtectionState.Unlocked(ProtectionMethod.BIOMETRIC)
+                dataKeyBytes = key
+                transferred = true
+                attempts.clearFailedAttempts()
+                _state.value = ProtectionState.Unlocked(
+                    method = ProtectionMethod.BIOMETRIC,
+                    biometricEnabled = true,
+                    needsPasswordSetup = legacy,
+                )
             }
             VaultResult.Success
         } catch (e: Exception) {
             Log.e(TAG, "No se pudo desbloquear con huella", e)
-            VaultResult.Failure("No se pudo desbloquear con la huella. Inténtalo de nuevo.")
+            VaultResult.Failure(
+                "No se pudo desbloquear con la huella. " +
+                    if (current.method == ProtectionMethod.PASSWORD.name) {
+                        "Introduce tu contraseña."
+                    } else {
+                        "Vuelve a configurar la huella en el sistema."
+                    },
+            )
+        } finally {
+            if (!transferred) dataKey?.let { Arrays.fill(it, 0) }
         }
     }
 
@@ -338,7 +512,23 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
             val unlocked = _state.value as? ProtectionState.Unlocked ?: return
             dataKeyBytes?.let { Arrays.fill(it, 0) }
             dataKeyBytes = null
-            _state.value = ProtectionState.Locked(unlocked.method)
+            pendingEnrollmentKey?.let { Arrays.fill(it, 0) }
+            pendingEnrollmentKey = null
+            val current = metadata
+            if (current?.hasBiometricWrap != true) {
+                runCatching { BiometricKeyStore.deleteBiometricKey() }
+            }
+            _state.value = ProtectionState.Locked(
+                method = if (current?.method == ProtectionMethod.PASSWORD.name) {
+                    ProtectionMethod.PASSWORD
+                } else {
+                    ProtectionMethod.BIOMETRIC
+                },
+                biometricEnabled = current?.hasBiometricWrap == true,
+                legacyBiometricOnly = current?.let {
+                    it.version == 1 && it.method == ProtectionMethod.BIOMETRIC.name
+                } == true,
+            )
         }
     }
 
@@ -368,22 +558,27 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
      */
     fun finishProtectionRemoval(): VaultResult {
         synchronized(keyLock) {
-            val unlocked = _state.value as? ProtectionState.Unlocked
-                ?: return VaultResult.Failure("La protección no está activada.")
+            if (_state.value !is ProtectionState.Unlocked) {
+                return VaultResult.Failure("La protección no está activada.")
+            }
             if (!writesSuspended) {
                 return VaultResult.Failure("No se pudo desactivar la protección.")
             }
+            val hadPendingEnrollment = pendingEnrollmentKey != null
             return try {
                 if (metadataFile.exists() && !metadataFile.delete()) {
                     writesSuspended = false
                     return VaultResult.Failure("No se pudo desactivar la protección.")
                 }
-                if (unlocked.method == ProtectionMethod.BIOMETRIC) {
-                    runCatching { deleteBiometricKey() }
+                pendingEnrollmentKey?.let { Arrays.fill(it, 0) }
+                pendingEnrollmentKey = null
+                if (metadata?.hasBiometricWrap == true || hadPendingEnrollment) {
+                    runCatching { BiometricKeyStore.deleteBiometricKey() }
                 }
                 dataKeyBytes?.let { Arrays.fill(it, 0) }
                 dataKeyBytes = null
                 metadata = null
+                runCatching { attempts.clearFailedAttempts() }
                 _state.value = ProtectionState.Unprotected
                 writesSuspended = false
                 VaultResult.Success
@@ -402,6 +597,56 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
         val error: String? = null,
     )
 
+    private fun lockedState(meta: ProtectionMetadata): ProtectionState.Locked {
+        val method = ProtectionMethod.entries.firstOrNull { it.name == meta.method }
+            ?: ProtectionMethod.PASSWORD
+        val legacy = meta.version == 1 && method == ProtectionMethod.BIOMETRIC
+        return ProtectionState.Locked(
+            method = if (method == ProtectionMethod.PASSWORD) {
+                ProtectionMethod.PASSWORD
+            } else {
+                ProtectionMethod.BIOMETRIC
+            },
+            biometricEnabled = meta.hasBiometricWrap,
+            legacyBiometricOnly = legacy,
+        )
+    }
+
+    private fun ProtectionMetadata.biometricWrapOrNull(): String? =
+        biometricWrappedKey.ifBlank {
+            if (version == 1 && method == ProtectionMethod.BIOMETRIC.name) wrappedKey else ""
+        }.takeIf { it.isNotBlank() }
+
+    private fun upgradePasswordMetadata(
+        current: ProtectionMetadata,
+        dataKey: ByteArray,
+        password: String,
+    ) {
+        if (current.version >= VaultCrypto.VERSION && current.iterations >= VaultCrypto.ITERATIONS) {
+            return
+        }
+        try {
+            val random = SecureRandom()
+            val salt = VaultCrypto.randomBytes(VaultCrypto.SALT_BYTES, random)
+            val kek = VaultCrypto.deriveKey(password, salt, VaultCrypto.ITERATIONS)
+            val wrapped = VaultCrypto.wrapDataKey(kek, dataKey, random)
+            val next = current.copy(
+                version = VaultCrypto.VERSION,
+                kdf = VaultCrypto.KDF,
+                iterations = VaultCrypto.ITERATIONS,
+                salt = ProtectionMetadataCodec.encodeBase64(salt),
+                wrappedKey = ProtectionMetadataCodec.encodeBase64(wrapped),
+            )
+            synchronized(keyLock) {
+                writeMetadata(next)
+                metadata = next
+            }
+        } catch (e: Exception) {
+            // A failed migration must never prevent unlocking with valid credentials.
+            Log.e(TAG, "No se pudo actualizar el coste de derivación de la contraseña", e)
+        }
+    }
+
     private fun readMetadata(): MetadataRead {
         if (!metadataFile.exists()) return MetadataRead()
         return try {
@@ -418,56 +663,12 @@ class DataProtectionManager(context: Context) : LocalFileProtection {
 
     private fun writeMetadata(meta: ProtectionMetadata) {
         val bytes = ProtectionMetadataCodec.encode(meta).toByteArray(Charsets.UTF_8)
-        val tmp = File(appContext.filesDir, "$METADATA_FILE_NAME.tmp")
-        FileOutputStream(tmp).use { output ->
-            output.write(bytes)
-            output.fd.sync()
-        }
-        if (!tmp.renameTo(metadataFile)) {
-            tmp.copyTo(metadataFile, overwrite = true)
-            tmp.delete()
-        }
-    }
-
-    // ------------------------------------------------------------ Keystore
-
-    private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-
-    private fun existingBiometricKey(): SecretKey? = runCatching {
-        keyStore().getKey(BIOMETRIC_KEY_ALIAS, null) as? SecretKey
-    }.getOrNull()
-
-    private fun deleteBiometricKey() {
-        keyStore().deleteEntry(BIOMETRIC_KEY_ALIAS)
-    }
-
-    private fun createBiometricKey(): SecretKey {
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val builder = KeyGenParameterSpec.Builder(
-            BIOMETRIC_KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setRandomizedEncryptionRequired(true)
-            .setUserAuthenticationRequired(true)
-            .setInvalidatedByBiometricEnrollment(false)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
-        } else {
-            @Suppress("DEPRECATION")
-            builder.setUserAuthenticationValidityDurationSeconds(-1)
-        }
-        generator.init(builder.build())
-        return generator.generateKey()
+        AtomicFiles.write(metadataFile, bytes)
     }
 
     private companion object {
         const val TAG = "DataProtectionManager"
         const val METADATA_FILE_NAME = "faro_lock.json"
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val BIOMETRIC_KEY_ALIAS = "faro_data_protection_key_v1"
         const val BIOMETRIC_MIN_SDK = 28
     }
 }

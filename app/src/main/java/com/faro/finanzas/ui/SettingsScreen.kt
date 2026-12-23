@@ -63,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +87,7 @@ import com.faro.finanzas.ui.theme.faroExtendedColors
 import com.faro.finanzas.util.Currencies
 import com.faro.finanzas.util.Formatters
 import javax.crypto.Cipher
+import com.faro.finanzas.R
 
 private data class PendingExport(val encrypt: Boolean, val password: String?)
 
@@ -115,8 +117,10 @@ fun SettingsScreen(
     onCompleteBiometricSetup: () -> Unit,
     onCancelBiometricSetup: () -> Unit,
     onBiometricSetupError: (String?) -> Unit,
+    onDisableBiometricUnlock: () -> Unit,
     onLockNow: () -> Unit,
     onChangeProtectionPassword: (String) -> Unit,
+    onSetLegacyPassword: (String) -> Unit,
     onDisableProtection: () -> Unit,
     onBeginExternalFlow: () -> Unit,
     onEndExternalFlow: () -> Unit,
@@ -169,6 +173,8 @@ fun SettingsScreen(
     var showDisconnectConfirm by remember { mutableStateOf(false) }
     var showProtectionPassword by remember { mutableStateOf(false) }
     var showChangeProtectionPassword by remember { mutableStateOf(false) }
+    var showLegacyPassword by remember { mutableStateOf(false) }
+    var showDisableBiometricConfirm by remember { mutableStateOf(false) }
     var showDisableProtectionConfirm by remember { mutableStateOf(false) }
 
     fun launchBiometricSetup() {
@@ -177,8 +183,8 @@ fun SettingsScreen(
         showBiometricPrompt(
             activity = host,
             cipher = cipher,
-            title = "Proteger Faro con huella",
-            subtitle = "Confirma tu huella para cifrar tus datos locales.",
+            title = context.getString(R.string.ui_activar_huella_en_faro),
+            subtitle = context.getString(R.string.ui_confirma_tu_huella_la_contrasena_seguira_siendo_el_metod),
             onSuccess = onCompleteBiometricSetup,
             onCancel = onCancelBiometricSetup,
             onError = onBiometricSetupError,
@@ -204,14 +210,14 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "TU ESPACIO",
+                            text = stringResource(R.string.ui_tu_espacio),
                             style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.4.sp),
                             color = scheme.secondary,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "Ajustes",
+                            text = stringResource(R.string.nav_settings),
                             style = MaterialTheme.typography.displayMedium,
                             color = scheme.onBackground,
                         )
@@ -223,8 +229,8 @@ fun SettingsScreen(
 
             item(key = "appearance-title") {
                 SectionTitle(
-                    title = "Apariencia",
-                    subtitle = "Elige cómo se ve Faro y en qué moneda se valora tu cartera.",
+                    title = stringResource(R.string.ui_apariencia),
+                    subtitle = stringResource(R.string.ui_elige_como_se_ve_faro_y_en_que_moneda_se_valora_tu_carte),
                 )
             }
 
@@ -232,8 +238,8 @@ fun SettingsScreen(
                 FaroCard {
                     SettingRow(
                         icon = Icons.Rounded.Palette,
-                        title = "Tema",
-                        subtitle = settings.themeMode.label,
+                        title = stringResource(R.string.ui_tema),
+                        subtitle = themeModeLabel(settings.themeMode),
                         onClick = { showThemeDialog = true },
                     )
                     HorizontalDivider(
@@ -242,14 +248,17 @@ fun SettingsScreen(
                     )
                     SettingRow(
                         icon = Icons.Rounded.CurrencyExchange,
-                        title = "Moneda principal",
-                        subtitle = Currencies.label(settings.baseCurrency),
+                        title = stringResource(R.string.ui_moneda_principal),
+                        subtitle = stringResource(
+                            R.string.ui_currency_with_code,
+                            currencyName(settings.baseCurrency),
+                            settings.baseCurrency,
+                        ),
                         onClick = { showCurrencyDialog = true },
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Todos los activos se valoran en esta moneda. Al cambiarla, Faro convierte " +
-                            "los importes guardados y las cotizaciones online.",
+                        text = stringResource(R.string.ui_currency_change_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -258,8 +267,8 @@ fun SettingsScreen(
 
             item(key = "quotes-title") {
                 SectionTitle(
-                    title = "Precios online",
-                    subtitle = "ETF/ETC, fondos y cripto se valoran solos con fuentes gratuitas.",
+                    title = stringResource(R.string.ui_precios_online),
+                    subtitle = stringResource(R.string.ui_etf_etc_fondos_y_cripto_se_valoran_solos_con_fuentes_gra),
                 )
             }
 
@@ -273,13 +282,13 @@ fun SettingsScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Cotizaciones automáticas",
+                                text = stringResource(R.string.ui_cotizaciones_automaticas),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = scheme.onSurface,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Sin cuentas ni claves de API",
+                                text = stringResource(R.string.ui_sin_cuentas_ni_claves_de_api),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
                             )
@@ -287,12 +296,11 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     ToggleRow(
-                        title = "Actualizar al abrir la app",
+                        title = stringResource(R.string.ui_actualizar_al_abrir_la_app),
                         subtitle = if (settings.autoPriceUpdates) {
-                            "Al volver a Faro se muestran al instante los precios guardados y se " +
-                                "renuevan en segundo plano a los pocos segundos si tienen más de un minuto."
+                            stringResource(R.string.ui_auto_refresh_enabled_hint)
                         } else {
-                            "No se renuevan solas al abrir Faro; pulsa «Actualizar» en Cartera o en un activo."
+                            stringResource(R.string.ui_no_se_renuevan_solas_al_abrir_faro_pulsa_actualizar_en_c)
                         },
                         checked = settings.autoPriceUpdates,
                         enabled = true,
@@ -300,11 +308,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Fuentes gratuitas: CoinGecko para criptomonedas, justETF para ETF/ETC y " +
-                            "Onvista para fondos. Los cambios de divisa usan open.er-api.com. " +
-                            "Los últimos precios y tipos de cambio se guardan en una caché local " +
-                            "para cargar al instante y funcionar sin conexión; si una consulta falla, " +
-                            "Faro conserva el último precio guardado.",
+                        text = stringResource(R.string.ui_quotes_sources_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
@@ -313,8 +317,8 @@ fun SettingsScreen(
 
             item(key = "protection-title") {
                 SectionTitle(
-                    title = "Protección de datos",
-                    subtitle = "Bloquea Faro con contraseña o huella y cifra tus datos locales.",
+                    title = stringResource(R.string.ui_proteccion_de_datos),
+                    subtitle = stringResource(R.string.ui_bloquea_faro_con_contrasena_o_huella_y_cifra_tus_datos_l),
                 )
             }
 
@@ -324,17 +328,19 @@ fun SettingsScreen(
                     lockBusy = lockBusy,
                     biometricAvailable = biometricAvailable,
                     onRequestPasswordProtection = { showProtectionPassword = true },
-                    onRequestBiometricProtection = { launchBiometricSetup() },
+                    onRequestBiometricSetup = { launchBiometricSetup() },
+                    onRequestDisableBiometric = { showDisableBiometricConfirm = true },
                     onLockNow = onLockNow,
                     onRequestChangePassword = { showChangeProtectionPassword = true },
+                    onRequestLegacyPassword = { showLegacyPassword = true },
                     onRequestDisable = { showDisableProtectionConfirm = true },
                 )
             }
 
             item(key = "backup-title") {
                 SectionTitle(
-                    title = "Copias de seguridad",
-                    subtitle = "Guarda tu cartera en un archivo o en tu Google Drive.",
+                    title = stringResource(R.string.ui_copias_de_seguridad),
+                    subtitle = stringResource(R.string.ui_guarda_tu_cartera_en_un_archivo_o_en_tu_google_drive),
                 )
             }
 
@@ -348,13 +354,13 @@ fun SettingsScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Copia en archivo",
+                                text = stringResource(R.string.ui_copia_en_archivo),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = scheme.onSurface,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "JSON legible o cifrado AES-256",
+                                text = stringResource(R.string.ui_json_legible_o_cifrado_aes_256),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant,
                             )
@@ -362,8 +368,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Exporta tu cartera a un archivo o restáurala desde una copia. " +
-                            "Al importar se reemplazarán los activos actuales.",
+                        text = stringResource(R.string.ui_backup_export_import_hint),
                         style = MaterialTheme.typography.bodyMedium,
                         color = scheme.onSurfaceVariant,
                     )
@@ -373,14 +378,14 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         FaroPrimaryButton(
-                            text = "Exportar",
+                            text = stringResource(R.string.action_export),
                             onClick = { showExportOptions = true },
                             modifier = Modifier.weight(1f),
                             icon = Icons.Rounded.FileUpload,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                         )
                         FaroSecondaryButton(
-                            text = "Importar",
+                            text = stringResource(R.string.action_import),
                             onClick = { launchOpenBackup() },
                             modifier = Modifier.weight(1f),
                             icon = Icons.Rounded.FileDownload,
@@ -408,8 +413,8 @@ fun SettingsScreen(
 
             item(key = "about-title") {
                 SectionTitle(
-                    title = "Acerca de",
-                    subtitle = "Faro, finanzas personales con calma.",
+                    title = stringResource(R.string.ui_acerca_de),
+                    subtitle = stringResource(R.string.ui_faro_finanzas_personales_con_calma),
                 )
             }
 
@@ -421,14 +426,14 @@ fun SettingsScreen(
 
     if (showThemeDialog) {
         FaroDialog(
-            title = "Tema",
-            subtitle = "Elige cómo se ve Faro.",
+            title = stringResource(R.string.ui_tema),
+            subtitle = stringResource(R.string.ui_elige_como_se_ve_faro),
             onDismiss = { showThemeDialog = false },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeMode.entries.forEach { mode ->
                     OptionRow(
-                        label = mode.label,
+                        label = themeModeLabel(mode),
                         selected = settings.themeMode == mode,
                         onClick = {
                             onThemeMode(mode)
@@ -442,8 +447,8 @@ fun SettingsScreen(
 
     if (showCurrencyDialog) {
         FaroDialog(
-            title = "Moneda principal",
-            subtitle = "Todos los activos se valoran en esta moneda.",
+            title = stringResource(R.string.ui_moneda_principal),
+            subtitle = stringResource(R.string.ui_todos_los_activos_se_valoran_en_esta_moneda),
             onDismiss = { showCurrencyDialog = false },
         ) {
             Column(
@@ -454,7 +459,7 @@ fun SettingsScreen(
             ) {
                 Currencies.all.forEach { option ->
                     OptionRow(
-                        label = option.displayName,
+                        label = currencyName(option.code),
                         trailing = option.code,
                         selected = settings.baseCurrency == option.code,
                         onClick = {
@@ -469,15 +474,15 @@ fun SettingsScreen(
 
     if (showExportOptions) {
         FaroDialog(
-            title = "Exportar copia",
-            subtitle = "Elige cómo quieres proteger el archivo.",
+            title = stringResource(R.string.ui_exportar_copia),
+            subtitle = stringResource(R.string.ui_elige_como_quieres_proteger_el_archivo),
             onDismiss = { showExportOptions = false },
         ) {
             Column {
                 ChoiceCard(
                     icon = Icons.Rounded.Description,
-                    title = "Sin cifrar",
-                    description = "Archivo JSON legible. Cualquiera que lo abra verá tu cartera.",
+                    title = stringResource(R.string.ui_sin_cifrar),
+                    description = stringResource(R.string.ui_archivo_json_legible_cualquiera_que_lo_abra_vera_tu_cart),
                     onClick = {
                         showExportOptions = false
                         launchCreateBackup(encrypted = false, password = null)
@@ -486,8 +491,8 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 ChoiceCard(
                     icon = Icons.Rounded.Lock,
-                    title = "Cifrada con contraseña",
-                    description = "AES-256-GCM. Solo con tu contraseña se puede importar.",
+                    title = stringResource(R.string.ui_cifrada_con_contrasena),
+                    description = stringResource(R.string.ui_aes_256_gcm_solo_con_tu_contrasena_se_puede_importar),
                     onClick = {
                         showExportOptions = false
                         showExportPassword = true
@@ -495,7 +500,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 FaroSecondaryButton(
-                    text = "Cancelar",
+                    text = stringResource(R.string.action_cancel),
                     onClick = { showExportOptions = false },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -505,11 +510,10 @@ fun SettingsScreen(
 
     if (showExportPassword) {
         PasswordCreateDialog(
-            title = "Cifrar copia",
-            subtitle = "Crea una contraseña para el archivo exportado.",
-            confirmLabel = "Exportar",
-            warning = "Si olvidas esta contraseña, la copia cifrada no se podrá recuperar. " +
-                "Faro no la guarda en ningún sitio.",
+            title = stringResource(R.string.ui_cifrar_copia),
+            subtitle = stringResource(R.string.ui_crea_una_contrasena_para_el_archivo_exportado),
+            confirmLabel = stringResource(R.string.action_export),
+            warning = stringResource(R.string.ui_export_encrypted_warning),
             onConfirm = { password ->
                 showExportPassword = false
                 launchCreateBackup(encrypted = true, password = password)
@@ -522,15 +526,14 @@ fun SettingsScreen(
     if (passwordDialogMode != null) {
         val changing = passwordDialogMode == "change"
         PasswordCreateDialog(
-            title = if (changing) "Cambiar contraseña" else "Cifrar copia en Drive",
+            title = if (changing) stringResource(R.string.ui_cambiar_contrasena) else stringResource(R.string.ui_cifrar_copia_en_drive),
             subtitle = if (changing) {
-                "La copia de Drive se actualizará con la nueva contraseña."
+                stringResource(R.string.ui_la_copia_de_drive_se_actualizara_con_la_nueva_contrasena)
             } else {
-                "La copia se guardará cifrada con AES-256 en tu Google Drive."
+                stringResource(R.string.ui_la_copia_se_guardara_cifrada_con_aes_256_en_tu_google_dr)
             },
-            confirmLabel = if (changing) "Guardar" else "Activar cifrado",
-            warning = "Si olvidas esta contraseña, las copias cifradas guardadas en Drive no se podrán " +
-                "recuperar. Faro no la envía a ningún servidor.",
+            confirmLabel = if (changing) stringResource(R.string.action_save) else stringResource(R.string.ui_activar_cifrado),
+            warning = stringResource(R.string.ui_drive_encrypted_warning),
             onConfirm = { password ->
                 drivePasswordDialog = null
                 if (changing) onChangePassword(password) else onEnableEncryption(password)
@@ -541,10 +544,9 @@ fun SettingsScreen(
 
     if (showDisableEncryptionConfirm) {
         ConfirmDialog(
-            title = "Desactivar cifrado",
-            message = "Las próximas copias de Drive se guardarán sin cifrar y se borrará la contraseña " +
-                "guardada en este dispositivo. La copia que ya está en Drive no se elimina.",
-            confirmLabel = "Desactivar",
+            title = stringResource(R.string.ui_desactivar_cifrado),
+            message = stringResource(R.string.ui_disable_drive_encryption_confirm),
+            confirmLabel = stringResource(R.string.action_disable),
             destructive = true,
             onConfirm = {
                 showDisableEncryptionConfirm = false
@@ -556,10 +558,9 @@ fun SettingsScreen(
 
     if (showDisconnectConfirm) {
         ConfirmDialog(
-            title = "Desconectar Google Drive",
-            message = "Se desactivará la copia automática y se borrará la contraseña de cifrado guardada " +
-                "en este dispositivo. La copia que ya está en Drive no se elimina.",
-            confirmLabel = "Desconectar",
+            title = stringResource(R.string.ui_desconectar_google_drive),
+            message = stringResource(R.string.ui_disconnect_drive_confirm),
+            confirmLabel = stringResource(R.string.ui_desconectar),
             destructive = true,
             onConfirm = {
                 showDisconnectConfirm = false
@@ -571,11 +572,10 @@ fun SettingsScreen(
 
     if (showProtectionPassword) {
         PasswordCreateDialog(
-            title = "Proteger Faro con contraseña",
-            subtitle = "Crea la contraseña que se pedirá al abrir Faro y al volver desde segundo plano.",
-            confirmLabel = "Activar",
-            warning = "Si olvidas esta contraseña, no podrás desbloquear Faro ni recuperar tus datos " +
-                "locales. Faro no la guarda en ningún sitio. Las copias de seguridad no se ven afectadas.",
+            title = stringResource(R.string.ui_proteger_faro_con_contrasena),
+            subtitle = stringResource(R.string.ui_crea_la_contrasena_que_se_pedira_al_abrir_faro_y_al_volv),
+            confirmLabel = stringResource(R.string.ui_activar),
+            warning = stringResource(R.string.ui_enable_protection_warning),
             onConfirm = { password ->
                 showProtectionPassword = false
                 onEnablePasswordProtection(password)
@@ -586,10 +586,10 @@ fun SettingsScreen(
 
     if (showChangeProtectionPassword) {
         PasswordCreateDialog(
-            title = "Cambiar contraseña de protección",
-            subtitle = "La nueva contraseña se usará para desbloquear Faro en este dispositivo.",
-            confirmLabel = "Guardar",
-            warning = "Si olvidas la nueva contraseña, no podrás recuperar tus datos locales.",
+            title = stringResource(R.string.ui_cambiar_contrasena_de_proteccion),
+            subtitle = stringResource(R.string.ui_la_nueva_contrasena_se_usara_para_desbloquear_faro_en_es),
+            confirmLabel = stringResource(R.string.action_save),
+            warning = stringResource(R.string.ui_si_olvidas_la_nueva_contrasena_no_podras_recuperar_tus_d),
             onConfirm = { password ->
                 showChangeProtectionPassword = false
                 onChangeProtectionPassword(password)
@@ -598,12 +598,39 @@ fun SettingsScreen(
         )
     }
 
+    if (showLegacyPassword) {
+        PasswordCreateDialog(
+            title = stringResource(R.string.ui_anadir_contrasena_de_respaldo),
+            subtitle = stringResource(R.string.ui_legacy_protection_subtitle),
+            confirmLabel = stringResource(R.string.action_save),
+            warning = stringResource(R.string.ui_legacy_protection_warning),
+            onConfirm = { password ->
+                showLegacyPassword = false
+                onSetLegacyPassword(password)
+            },
+            onDismiss = { showLegacyPassword = false },
+        )
+    }
+
+    if (showDisableBiometricConfirm) {
+        ConfirmDialog(
+            title = stringResource(R.string.ui_desactivar_desbloqueo_con_huella),
+            message = stringResource(R.string.ui_disable_biometric_confirm),
+            confirmLabel = stringResource(R.string.ui_desactivar_huella),
+            destructive = true,
+            onConfirm = {
+                showDisableBiometricConfirm = false
+                onDisableBiometricUnlock()
+            },
+            onDismiss = { showDisableBiometricConfirm = false },
+        )
+    }
+
     if (showDisableProtectionConfirm) {
         ConfirmDialog(
-            title = "Desactivar protección",
-            message = "Faro dejará de pedir contraseña o huella al abrirse y tus datos locales se " +
-                "guardarán sin cifrar en este dispositivo. Las copias de seguridad no cambian.",
-            confirmLabel = "Desactivar",
+            title = stringResource(R.string.ui_desactivar_proteccion),
+            message = stringResource(R.string.ui_disable_protection_confirm),
+            confirmLabel = stringResource(R.string.action_disable),
             destructive = true,
             onConfirm = {
                 showDisableProtectionConfirm = false
@@ -611,801 +638,5 @@ fun SettingsScreen(
             },
             onDismiss = { showDisableProtectionConfirm = false },
         )
-    }
-}
-
-@Composable
-private fun SectionTitle(title: String, subtitle: String) {
-    Column(modifier = Modifier.padding(top = 10.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun FeatureIconTile(icon: ImageVector, size: Int = 42) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.size(size.dp),
-        shape = CircleShape,
-        color = scheme.primaryContainer,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = scheme.primary,
-                modifier = Modifier.size((size * 0.48f).dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Surface(
-            modifier = Modifier.size(38.dp),
-            shape = CircleShape,
-            color = scheme.surfaceVariant,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = scheme.onSurface,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = scheme.onSurface,
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = scheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun OptionRow(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    trailing: String? = null,
-) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) scheme.primaryContainer else scheme.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) scheme.primary else scheme.outlineVariant,
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (trailing != null) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = trailing,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-            if (selected) {
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Seleccionado",
-                    tint = if (selected) scheme.primary else scheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChoiceCard(
-    icon: ImageVector,
-    title: String,
-    description: String,
-    onClick: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = scheme.surface,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                modifier = Modifier.size(40.dp),
-                shape = CircleShape,
-                color = scheme.primaryContainer,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = scheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = scheme.onSurface,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DriveCard(
-    settings: AppSettings,
-    driveConnecting: Boolean,
-    driveBusyMessage: String?,
-    onConnectDrive: () -> Unit,
-    onBackupNow: () -> Unit,
-    onRestore: () -> Unit,
-    onSetAutoBackup: (Boolean) -> Unit,
-    onRequestEnableEncryption: () -> Unit,
-    onRequestDisableEncryption: () -> Unit,
-    onRequestChangePassword: () -> Unit,
-    onRequestDisconnect: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val ext = faroExtendedColors()
-    val connected = settings.driveConnected
-    val busy = driveConnecting || driveBusyMessage != null
-    val needsAuth = settings.driveLastStatus == DriveStatus.NEEDS_AUTH
-    val hasError = settings.driveLastStatus == DriveStatus.ERROR && settings.driveLastMessage.isNotBlank()
-    val hasAuthIssue = needsAuth && settings.driveLastMessage.isNotBlank()
-
-    FaroCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FeatureIconTile(icon = if (connected) Icons.Rounded.CloudDone else Icons.Rounded.Cloud)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Google Drive",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = scheme.onSurface,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = if (connected) "Copia manual y automática" else "Opcional · requiere conexión",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-            if (connected) {
-                Surface(
-                    shape = CircleShape,
-                    color = ext.positive.copy(alpha = 0.12f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(ext.positive),
-                        )
-                        Text(
-                            text = "Conectado",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ext.positive,
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-
-        if (!connected) {
-            Text(
-                text = "Guarda una copia de tu cartera en tu cuenta de Google Drive y restáurala en " +
-                    "cualquier momento. Faro solo accede al archivo de copia que crea.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(16.dp))
-            FaroPrimaryButton(
-                text = if (needsAuth) "Reconectar Google Drive" else "Conectar Google Drive",
-                onClick = onConnectDrive,
-                modifier = Modifier.fillMaxWidth(),
-                icon = Icons.Rounded.Cloud,
-                loading = driveConnecting,
-            )
-            return@FaroCard
-        }
-
-        // Connected account.
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = scheme.surfaceVariant,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CloudDone,
-                    contentDescription = null,
-                    tint = scheme.primary,
-                    modifier = Modifier.size(19.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = settings.driveEmail.ifBlank { "Cuenta de Google conectada" },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = scheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "Archivo: Faro-backup.json",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-
-        Text(
-            text = "Última copia",
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(3.dp))
-        if (settings.driveLastBackupAt > 0L) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = Formatters.formatBackupTime(settings.driveLastBackupAt),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = scheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(8.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = if (settings.driveLastEncrypted) scheme.primaryContainer else scheme.surfaceVariant,
-                ) {
-                    Text(
-                        text = if (settings.driveLastEncrypted) "Cifrada" else "Sin cifrar",
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (settings.driveLastEncrypted) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                    )
-                }
-            }
-        } else {
-            Text(
-                text = "Todavía no se ha hecho ninguna copia.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant,
-            )
-        }
-
-        if (hasAuthIssue) {
-            Spacer(Modifier.height(12.dp))
-            InlineNotice(
-                icon = Icons.Rounded.Warning,
-                text = settings.driveLastMessage,
-                tint = scheme.secondary,
-                background = scheme.secondaryContainer.copy(alpha = 0.55f),
-            )
-            Spacer(Modifier.height(10.dp))
-            FaroSecondaryButton(
-                text = "Reconectar Google Drive",
-                onClick = onConnectDrive,
-                modifier = Modifier.fillMaxWidth(),
-                icon = Icons.Rounded.Refresh,
-                enabled = !busy,
-            )
-        } else if (hasError) {
-            Spacer(Modifier.height(12.dp))
-            InlineNotice(
-                icon = Icons.Rounded.Warning,
-                text = settings.driveLastMessage,
-                tint = scheme.error,
-                background = scheme.errorContainer.copy(alpha = 0.5f),
-            )
-        }
-
-        if (driveBusyMessage != null) {
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = scheme.primaryContainer.copy(alpha = 0.65f),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = scheme.primary,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = driveBusyMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = scheme.onSurface,
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            FaroPrimaryButton(
-                text = "Hacer copia",
-                onClick = onBackupNow,
-                modifier = Modifier.weight(1f),
-                icon = Icons.Rounded.CloudUpload,
-                enabled = !busy,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-            )
-            FaroSecondaryButton(
-                text = "Restaurar",
-                onClick = onRestore,
-                modifier = Modifier.weight(1f),
-                icon = Icons.Rounded.CloudDownload,
-                enabled = !busy,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
-        HorizontalDivider(color = scheme.outlineVariant)
-        Spacer(Modifier.height(8.dp))
-
-        ToggleRow(
-            title = "Copia automática diaria",
-            subtitle = "Se actualiza cada día con conexión, aunque no abras la app.",
-            checked = settings.driveAutoBackup,
-            enabled = !busy,
-            onCheckedChange = onSetAutoBackup,
-        )
-        ToggleRow(
-            title = "Cifrar copia en Drive",
-            subtitle = if (settings.driveEncrypt) {
-                "La copia se guarda cifrada con tu contraseña."
-            } else {
-                "La copia se guarda como JSON legible."
-            },
-            checked = settings.driveEncrypt,
-            enabled = !busy,
-            onCheckedChange = { enabled ->
-                if (enabled) onRequestEnableEncryption() else onRequestDisableEncryption()
-            },
-        )
-
-        if (settings.driveEncrypt && !settings.driveHasPassword) {
-            Spacer(Modifier.height(6.dp))
-            InlineNotice(
-                icon = Icons.Rounded.Warning,
-                text = "Falta la contraseña de cifrado. Configúrala para que las copias automáticas funcionen.",
-                tint = scheme.secondary,
-                background = scheme.secondaryContainer.copy(alpha = 0.55f),
-            )
-            Spacer(Modifier.height(8.dp))
-            TextButton(
-                onClick = onRequestChangePassword,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "Configurar contraseña",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = scheme.primary,
-                )
-            }
-        } else if (settings.driveEncrypt) {
-            Spacer(Modifier.height(2.dp))
-            TextButton(
-                onClick = onRequestChangePassword,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !busy,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = if (busy) scheme.onSurfaceVariant.copy(alpha = 0.5f) else scheme.primary,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Cambiar contraseña de la copia",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (busy) scheme.onSurfaceVariant.copy(alpha = 0.5f) else scheme.primary,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "La contraseña se guarda protegida con el almacén de claves de Android para que " +
-                "la copia automática funcione sin pedirla. Si la olvidas, las copias cifradas no se " +
-                "podrán recuperar.",
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant,
-        )
-
-        Spacer(Modifier.height(10.dp))
-        HorizontalDivider(color = scheme.outlineVariant)
-        Spacer(Modifier.height(4.dp))
-        TextButton(
-            onClick = onRequestDisconnect,
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !busy,
-        ) {
-            Text(
-                text = "Desconectar Google Drive",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (busy) scheme.onSurfaceVariant.copy(alpha = 0.5f) else scheme.error,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = scheme.onSurface,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = scheme.onPrimary,
-                checkedTrackColor = scheme.primary,
-                checkedBorderColor = scheme.primary,
-                uncheckedThumbColor = scheme.surface,
-                uncheckedTrackColor = scheme.surfaceVariant,
-                uncheckedBorderColor = scheme.outline,
-                disabledCheckedTrackColor = scheme.outlineVariant,
-                disabledUncheckedTrackColor = scheme.surfaceVariant,
-                disabledUncheckedThumbColor = scheme.surface,
-            ),
-        )
-    }
-}
-
-@Composable
-private fun ProtectionCard(
-    protection: ProtectionState,
-    lockBusy: Boolean,
-    biometricAvailable: Boolean,
-    onRequestPasswordProtection: () -> Unit,
-    onRequestBiometricProtection: () -> Unit,
-    onLockNow: () -> Unit,
-    onRequestChangePassword: () -> Unit,
-    onRequestDisable: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val ext = faroExtendedColors()
-    val unlocked = protection as? ProtectionState.Unlocked
-    val protected = unlocked != null
-
-    FaroCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FeatureIconTile(icon = if (protected) Icons.Rounded.Lock else Icons.Rounded.LockOpen)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Protección local",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = scheme.onSurface,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = when (unlocked?.method) {
-                        ProtectionMethod.PASSWORD -> "Contraseña · datos cifrados AES-256"
-                        ProtectionMethod.BIOMETRIC -> "Huella · datos cifrados AES-256"
-                        null -> "Sin protección"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-            if (lockBusy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = scheme.primary,
-                )
-            } else if (protected) {
-                Surface(
-                    shape = CircleShape,
-                    color = ext.positive.copy(alpha = 0.12f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(ext.positive),
-                        )
-                        Text(
-                            text = "Activa",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ext.positive,
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-
-        if (!protected) {
-            Text(
-                text = "Bloquea Faro al abrirlo o al volver desde segundo plano y cifra tu cartera y " +
-                    "los precios guardados en este dispositivo. Las copias de seguridad conservan " +
-                    "su formato.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(16.dp))
-            FaroPrimaryButton(
-                text = "Activar con contraseña",
-                onClick = onRequestPasswordProtection,
-                modifier = Modifier.fillMaxWidth(),
-                icon = Icons.Rounded.Password,
-                enabled = !lockBusy,
-            )
-            Spacer(Modifier.height(10.dp))
-            FaroSecondaryButton(
-                text = "Activar con huella",
-                onClick = onRequestBiometricProtection,
-                modifier = Modifier.fillMaxWidth(),
-                icon = Icons.Rounded.Fingerprint,
-                enabled = !lockBusy && biometricAvailable,
-            )
-            if (!biometricAvailable) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Configura una huella en los ajustes de Android (Android 9 o superior) " +
-                        "para activar la protección con huella.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "Al activarla, Faro guardará portfolio.json y la caché de cotizaciones cifrados " +
-                    "con AES-256. La contraseña no se guarda en ningún servidor y no se puede recuperar.",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
-        } else {
-            Text(
-                text = when (unlocked.method) {
-                    ProtectionMethod.PASSWORD ->
-                        "Se pedirá tu contraseña al abrir Faro y al volver desde segundo plano. " +
-                            "Si la olvidas, no podrás recuperar tus datos locales."
-                    ProtectionMethod.BIOMETRIC ->
-                        "Se pedirá tu huella al abrir Faro y al volver desde segundo plano. La clave " +
-                            "está ligada a este dispositivo; si borras los datos de Faro o cambias de " +
-                            "dispositivo, no se podrá desbloquear."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(16.dp))
-            FaroPrimaryButton(
-                text = "Bloquear ahora",
-                onClick = onLockNow,
-                modifier = Modifier.fillMaxWidth(),
-                icon = Icons.Rounded.Lock,
-                enabled = !lockBusy,
-            )
-            if (unlocked.method == ProtectionMethod.PASSWORD) {
-                Spacer(Modifier.height(10.dp))
-                FaroSecondaryButton(
-                    text = "Cambiar contraseña",
-                    onClick = onRequestChangePassword,
-                    modifier = Modifier.fillMaxWidth(),
-                    icon = Icons.Rounded.Password,
-                    enabled = !lockBusy,
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            TextButton(
-                onClick = onRequestDisable,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !lockBusy,
-            ) {
-                Text(
-                    text = "Desactivar protección",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (lockBusy) scheme.onSurfaceVariant.copy(alpha = 0.5f) else scheme.error,
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Los datos locales se guardan cifrados mientras la protección está activa. " +
-                    "Las copias de seguridad (archivo y Drive) no se modifican y mantienen su " +
-                    "propio cifrado opcional.",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun AboutCard() {
-    val scheme = MaterialTheme.colorScheme
-    FaroCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FaroMark(size = 50.dp)
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Faro",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = scheme.onSurface,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Versión 1.0.0 · Finanzas personales",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = "Una forma serena de ver tu patrimonio: efectivo, depósitos, fondos, ETF y cripto " +
-                "en un solo lugar, con tu rentabilidad siempre clara.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = scheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(14.dp))
-        HorizontalDivider(color = scheme.outlineVariant)
-        Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.Top) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = scheme.secondary,
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .size(18.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = "Tus datos viven solo en este dispositivo. Faro no tiene servidores propios ni " +
-                    "analíticas; las copias solo salen cuando tú lo decides.",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-        }
     }
 }

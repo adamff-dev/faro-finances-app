@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -41,8 +42,10 @@ import com.faro.finanzas.data.ProtectionState
 import com.faro.finanzas.ui.components.FaroMark
 import com.faro.finanzas.ui.components.FaroPasswordField
 import com.faro.finanzas.ui.components.FaroPrimaryButton
+import com.faro.finanzas.ui.components.FaroSecondaryButton
 import com.faro.finanzas.ui.components.InlineNotice
 import javax.crypto.Cipher
+import com.faro.finanzas.R
 
 /**
  * Shown briefly after a successful unlock while encrypted files are read into memory,
@@ -63,7 +66,7 @@ fun UnlockingScreen() {
             CircularProgressIndicator(color = scheme.primary)
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Cargando tus datos cifrados…",
+                text = stringResource(R.string.ui_cargando_tus_datos_cifrados),
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
             )
@@ -99,16 +102,16 @@ fun LockScreen(
         showBiometricPrompt(
             activity = host,
             cipher = cipher,
-            title = "Desbloquear Faro",
-            subtitle = "Usa tu huella para acceder a tus datos.",
+            title = context.getString(R.string.ui_desbloquear_faro),
+            subtitle = context.getString(R.string.ui_usa_tu_huella_para_acceder_a_tus_datos),
             onSuccess = onBiometricUnlocked,
             onCancel = onBiometricCancel,
             onError = onBiometricError,
         )
     }
 
-    LaunchedEffect(state.method) {
-        if (state.method == ProtectionMethod.BIOMETRIC && biometricAvailable) {
+    LaunchedEffect(state.method, state.biometricEnabled) {
+        if (state.biometricEnabled && biometricAvailable) {
             launchBiometricPrompt()
         }
     }
@@ -131,24 +134,30 @@ fun LockScreen(
             FaroMark(size = 64.dp)
             Spacer(Modifier.height(22.dp))
             Text(
-                text = "FARO PROTEGIDO",
+                text = stringResource(R.string.ui_faro_protegido),
                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.6.sp),
                 color = scheme.secondary,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Faro está bloqueado",
+                text = stringResource(R.string.ui_faro_esta_bloqueado),
                 style = MaterialTheme.typography.headlineMedium,
                 color = scheme.onBackground,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = when (state.method) {
-                    ProtectionMethod.PASSWORD -> "Introduce tu contraseña para ver tu cartera y tus precios guardados."
-                    ProtectionMethod.BIOMETRIC -> "Usa tu huella para ver tu cartera y tus precios guardados."
-                    null -> state.error ?: "No se pudo leer la configuración de protección de datos."
+                text = when {
+                    state.legacyBiometricOnly ->
+                        stringResource(R.string.ui_lock_legacy_biometric_hint)
+                    state.biometricEnabled ->
+                        stringResource(R.string.ui_usa_tu_huella_o_introduce_tu_contrasena_para_ver_tu_cart)
+                    state.method == ProtectionMethod.PASSWORD ->
+                        stringResource(R.string.ui_introduce_tu_contrasena_para_ver_tu_cartera_y_tus_precio)
+                    state.method == ProtectionMethod.BIOMETRIC ->
+                        stringResource(R.string.ui_usa_tu_huella_para_ver_tu_cartera_y_tus_precios_guardado)
+                    else -> state.error ?: stringResource(R.string.ui_no_se_pudo_leer_la_configuracion_de_proteccion_de_datos)
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant,
@@ -156,46 +165,54 @@ fun LockScreen(
             )
             Spacer(Modifier.height(26.dp))
 
-            when (state.method) {
-                ProtectionMethod.PASSWORD -> {
-                    FaroPasswordField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = "Contraseña",
+            val showPassword = state.method == ProtectionMethod.PASSWORD ||
+                (state.biometricEnabled && !state.legacyBiometricOnly)
+            val showBiometric = state.biometricEnabled && biometricAvailable
+            if (showPassword) {
+                FaroPasswordField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = stringResource(R.string.label_password),
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                )
+                Spacer(Modifier.height(14.dp))
+                FaroPrimaryButton(
+                    text = stringResource(R.string.ui_desbloquear),
+                    onClick = { onUnlockPassword(password) },
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.Lock,
+                    loading = busy && !showBiometric,
+                )
+                if (showBiometric) {
+                    Spacer(Modifier.height(10.dp))
+                    FaroSecondaryButton(
+                        text = stringResource(R.string.ui_desbloquear_con_huella),
+                        onClick = { launchBiometricPrompt() },
                         modifier = Modifier.fillMaxWidth(),
+                        icon = Icons.Rounded.Fingerprint,
                         enabled = !busy,
                     )
-                    Spacer(Modifier.height(14.dp))
-                    FaroPrimaryButton(
-                        text = "Desbloquear",
-                        onClick = { onUnlockPassword(password) },
-                        modifier = Modifier.fillMaxWidth(),
-                        icon = Icons.Rounded.Lock,
-                        loading = busy,
-                    )
                 }
-
-                ProtectionMethod.BIOMETRIC -> {
-                    if (biometricAvailable) {
-                        FaroPrimaryButton(
-                            text = "Desbloquear con huella",
-                            onClick = { launchBiometricPrompt() },
-                            modifier = Modifier.fillMaxWidth(),
-                            icon = Icons.Rounded.Fingerprint,
-                            loading = busy,
-                        )
+            } else if (showBiometric) {
+                FaroPrimaryButton(
+                    text = stringResource(R.string.ui_desbloquear_con_huella),
+                    onClick = { launchBiometricPrompt() },
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Rounded.Fingerprint,
+                    loading = busy,
+                )
+            } else if (state.method != null) {
+                InlineNotice(
+                    icon = Icons.Rounded.Warning,
+                    text = if (state.legacyBiometricOnly) {
+                        stringResource(R.string.ui_lock_no_biometrics_legacy)
                     } else {
-                        InlineNotice(
-                            icon = Icons.Rounded.Warning,
-                            text = "No hay huellas configuradas en este dispositivo. Vuelve a configurarlas " +
-                                "en los ajustes de Android para desbloquear Faro.",
-                            tint = scheme.error,
-                            background = scheme.errorContainer.copy(alpha = 0.5f),
-                        )
-                    }
-                }
-
-                null -> Unit
+                        stringResource(R.string.ui_lock_no_biometrics)
+                    },
+                    tint = scheme.error,
+                    background = scheme.errorContainer.copy(alpha = 0.5f),
+                )
             }
 
             if (error != null && error != state.error) {
@@ -214,7 +231,7 @@ fun LockScreen(
                 color = scheme.surfaceVariant.copy(alpha = 0.7f),
             ) {
                 Text(
-                    text = "Tus datos están cifrados en este dispositivo.",
+                    text = stringResource(R.string.ui_tus_datos_estan_cifrados_en_este_dispositivo),
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
